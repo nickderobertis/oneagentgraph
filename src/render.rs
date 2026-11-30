@@ -134,8 +134,6 @@ pub fn line(envelope: &Envelope) -> String {
         EventKind::NoteWithdrawn => {
             format!("{} {}", field(envelope, "offer"), field(envelope, "reason"))
         }
-        // The status, then whichever of the reason and the sizes it carries —
-        // a fresh start says why, a compaction says how far it went.
         EventKind::ConversationContinued => {
             let mut head = format!(
                 "{} from {}",
