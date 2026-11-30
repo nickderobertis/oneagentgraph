@@ -207,6 +207,10 @@ pub struct JudgeLaunch {
     /// turn, when the run is `run --judge-only` — see [`crate::judge_only`].
     /// `None`, which is every launch [`build`] makes, is a normal two-party run.
     pub judge_only: Option<crate::judge_only::JudgeOnly>,
+    /// The earlier run this member's agent side may continue, when the run was
+    /// given one — see [`crate::continuation`]. `None`, which is every launch
+    /// [`build`] makes, starts the agent side fresh.
+    pub continuation: Option<crate::continuation::Continuation>,
 }
 
 /// One member, ready to start.
@@ -400,6 +404,7 @@ fn onejudge(
                 background: context.background,
             }),
             judge_only: None,
+            continuation: None,
         })),
         persona: label,
         // Nothing: this member starts no child process of its own, so it has no

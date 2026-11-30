@@ -30,6 +30,18 @@ mod events;
 mod history_store;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 mod interrupt;
+// llmlint: ignore-block[e2e_not_mocked] the journeys are in
+// tests/e2e/continues.rs, which declares the paid-harness seam itself. Its
+// `oneharness_bin` wrapper is the run's own input — the binary a caller names —
+// and it executes the real `oneharness` for every verb except a `session
+// context` or `compact` answer a journey is about that the real binary at the
+// pinned release cannot be made to produce on demand (the module lists them). The run under test
+// spawns it, reads its exit status and output, and decides from them exactly
+// as it does from the real binary's. This line only names the module.
+// The journeys drive a POSIX-shell `oneharness_bin` wrapper; see the module.
+#[cfg(unix)]
+mod continues;
+// llmlint: ignore-end[e2e_not_mocked]
 // llmlint: ignore-block[e2e_not_mocked] the same declaration `mod panel;` below
 // carries, for the same reason: the journeys are in tests/e2e/judge_only.rs,
 // which declares it itself — the paid harness process is the one sanctioned

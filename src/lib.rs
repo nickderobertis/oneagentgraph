@@ -24,6 +24,7 @@ mod transcript;
 
 pub mod cli;
 pub mod config;
+pub mod continuation;
 pub mod control;
 pub mod error;
 pub mod event;

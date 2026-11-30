@@ -399,7 +399,7 @@ impl Workspace {
 /// waiting for a turn that was never controllable. `/tmp` keeps the prefix to a
 /// dozen bytes on both unix platforms; nothing else needs it, so the fallback is
 /// the platform's own temp directory.
-fn session_store() -> tempfile::TempDir {
+pub fn session_store() -> tempfile::TempDir {
     let root = Path::new("/tmp");
     let mut builder = tempfile::Builder::new();
     let builder = builder.prefix("oag");

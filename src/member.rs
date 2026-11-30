@@ -1482,6 +1482,7 @@ mod tests {
                 session: "s-worker".into(),
                 pace: None,
                 judge_only: None,
+                continuation: None,
             }))),
             start_after: None,
             truncated: false,

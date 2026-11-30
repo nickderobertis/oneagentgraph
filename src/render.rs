@@ -134,6 +134,27 @@ pub fn line(envelope: &Envelope) -> String {
         EventKind::NoteWithdrawn => {
             format!("{} {}", field(envelope, "offer"), field(envelope, "reason"))
         }
+        EventKind::ConversationContinued => {
+            let mut head = format!(
+                "{} from {}",
+                field(envelope, "status"),
+                field(envelope, "from_run")
+            );
+            match (
+                field(envelope, "context_tokens"),
+                field(envelope, "context_tokens_after"),
+            ) {
+                (before, _) if before.is_empty() => {}
+                (before, after) if after.is_empty() => {
+                    head.push_str(&format!(" ({before} tokens)"))
+                }
+                (before, after) => head.push_str(&format!(" ({before} -> {after} tokens)")),
+            }
+            match field(envelope, "reason") {
+                reason if reason.is_empty() => head,
+                reason => format!("{head}: {}", reason.lines().next().unwrap_or_default()),
+            }
+        }
         EventKind::MemberHeartbeat => "alive".to_string(),
         EventKind::FallbackAdvanced => format!(
             "{} ({})",
@@ -454,6 +475,24 @@ mod tests {
                 EventKind::MemberHeartbeat,
                 json!({}),
                 "member-heartbeat alive",
+            ),
+            (
+                EventKind::ConversationContinued,
+                json!({"member": "worker", "from_run": "g-1-2", "status": "compacted",
+                       "context_tokens": 90000, "context_tokens_after": 9000}),
+                "conversation-continued compacted from g-1-2 (90000 -> 9000 tokens)",
+            ),
+            (
+                EventKind::ConversationContinued,
+                json!({"member": "worker", "from_run": "g-1-2", "status": "continued",
+                       "context_tokens": 500}),
+                "conversation-continued continued from g-1-2 (500 tokens)",
+            ),
+            (
+                EventKind::ConversationContinued,
+                json!({"member": "worker", "from_run": "g-1-2", "status": "fresh",
+                       "reason": "no record\nsecond line"}),
+                "conversation-continued fresh from g-1-2: no record",
             ),
             (
                 EventKind::FallbackAdvanced,

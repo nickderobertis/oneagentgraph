@@ -22,9 +22,11 @@ in-process, on a thread of this process, through onejudge's own config, plan, an
 streamed run driver. `oneharness run` is still a child process, and so are the
 agent harness and a `judge: {command: [...]}` provider. **Prefer the library at
 every new site** — a hop that stays has to name what the library does not expose,
-in the code, at the site, and each of the two that remain already does:
+in the code, at the site, and each of the ones that remain already does:
 `src/harness_process.rs` for `oneharness run`, `src/control.rs` for
-`oneagentgraph interrupt`. Extend those rather than re-deriving them here.
+`oneagentgraph interrupt`, `src/continuation.rs` for `oneharness session
+context` and `oneharness compact`. Extend those rather than re-deriving them
+here.
 
 Ships as a Rust library plus the `oneagentgraph` binary, distributed on
 crates.io, PyPI (`oneagentgraph-cli`), and npm (`oneagentgraph-cli`).

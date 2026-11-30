@@ -51,7 +51,9 @@ msrv-version := `sed -n 's/^rust-version *= *"\([^"]*\)".*/\1/p' Cargo.toml`
 # CLI from 0.31.0 accepts `[harness.codex] skip_git_repo_check`. A two-party
 # member's sides read their config through this CLI, so below that a judge config
 # carrying the key is refused at turn time even though the linked core accepts it
-# — `tests/e2e/judge_only.rs` drives exactly that judge. The e2e suite reads this
+# — `tests/e2e/judge_only.rs` drives exactly that judge. It also carries
+# `oneharness session context`, which a continuing run reads an earlier
+# conversation's size through (`src/continuation.rs`). The e2e suite reads this
 # number (`tests/e2e/support.rs`) and drives only a CLI at it.
 oneharness-version := "0.33.0"
 

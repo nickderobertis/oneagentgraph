@@ -490,11 +490,13 @@ test-doubles = []
 # judges through a config carrying the key.
 # **0.24.1 is what is linked**, moved in lockstep with oneharness-core 0.36.0
 # below: its published requirement is `^0.36.0`, which 0.23.5's `^0.34.0`
-# excludes. 0.24.0's break is additive here — `Settings::agent_session` and the
-# exported `agent_session_name` / `supervisor_session_name`, whose defaults are
-# the `<base>-skill` / `<base>-user` names `src/judge.rs` already derives — and
-# from it onejudge refuses a spawned `oneharness` CLI below 0.32.0, so the
-# `justfile` pin moved with it.
+# excludes. **0.24.0 is a compile floor**: it publishes
+# `onejudge::agent_session_name` and `onejudge::supervisor_session_name`, which
+# `src/judge.rs` takes both sides' session names from rather than keeping a copy
+# of the rule, and the `agent_session:` config key a continuing run names an
+# earlier run's agent conversation with (`src/continuation.rs`). From it onejudge
+# refuses a spawned `oneharness` CLI below 0.32.0, so the `justfile` pin moved
+# with it. `tests/e2e/continues.rs` drives the key.
 onejudge = { version = "0.24.1", features = ["cli"] }
 # llmlint: ignore-end[changed_behavior_has_e2e]
 # The typed message bus, linked rather than restated — the *generic* core alone.

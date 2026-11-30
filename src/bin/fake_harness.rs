@@ -80,6 +80,11 @@
 //! | `FAKE_HARNESS_ATTEMPT_LOG=<path>` | append a line per launch, so a journey can count starts |
 //! | `FAKE_HARNESS_UNAVAILABLE_ATTEMPTS=<n>` | the first `n` launches fail before the turn, the rest run |
 //! | `FAKE_HARNESS_IGNORE_TERM=1` | refuse `SIGTERM`, so only a `SIGKILL` stops this turn |
+//! | `FAKE_HARNESS_FILE_CONVERSATIONS=1` | file conversations by directory under `CLAUDE_CONFIG_DIR`, as Claude Code does — see [`Conversation`] |
+//! | `FAKE_HARNESS_CONTEXT_TOKENS=<n>\|none` | the context size each filed turn records (default [`DEFAULT_CONTEXT_TOKENS`]); `none` records no usage |
+//! | `FAKE_HARNESS_COMPACT=fail` | refuse a `/compact`, reporting a failed compaction |
+//! | `FAKE_HARNESS_CONVERSATION_LOG=<path>` | append one JSON line per filed turn and compaction: whose, which side, the token resumed and the token it ran under |
+//! | `FAKE_HARNESS_WHO=<name>` | the name a filed turn's log line carries — set in a member's oneharness `[env]` so two members' turns read apart |
 //!
 //! The one marked *codex `app-server` only* answers on a third wire shape. A
 //! controlled codex turn is not `codex exec` at all: oneharness spawns
@@ -159,7 +164,7 @@
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
 
@@ -342,6 +347,21 @@ fn main() -> std::process::ExitCode {
         .skip(1)
         .filter_map(|arg| arg.into_string().ok())
         .collect();
+    // Claude Code's `/compact` is a launch of its own — `-p /compact --resume
+    // <token> --fork-session` — and no turn: it answers before any sentinel or
+    // refusal a turn reads.
+    if argv.iter().any(|arg| arg == "--fork-session") {
+        return compact(&argv);
+    }
+    match Conversation::open(&argv) {
+        Ok(conversation) => {
+            let _ = CONVERSATION.set(conversation);
+        }
+        Err(err) => {
+            eprintln!("fake-harness: {err}");
+            return exit(2);
+        }
+    }
     // The turn arrives in two halves and both matter: the task is the `-p`
     // prompt, and the merged base-plus-persona instructions are the
     // `--append-system-prompt` claude-code takes a system prompt on. A double
@@ -930,7 +950,17 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
         eprintln!("fake-harness: the unrecovered turn crashed");
         std::process::exit(1);
     }
-    let session = std::env::var("FAKE_HARNESS_SESSION").unwrap_or_else(|_| "fake-session".into());
+    let session = match CONVERSATION.get().and_then(Option::as_ref) {
+        Some(conversation) => {
+            conversation.log(if prompt_frames_the_supervisor(prompt) {
+                "supervisor"
+            } else {
+                "agent"
+            });
+            conversation.token.clone()
+        }
+        None => std::env::var("FAKE_HARNESS_SESSION").unwrap_or_else(|_| "fake-session".into()),
+    };
     // Written before any wait, so a journey can wait for a turn that is really
     // in flight rather than for a process that has merely started.
     if let Some(path) = sentinel_path(prompt, "entered") {
@@ -1119,6 +1149,12 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
             return Answered::No;
         }
     };
+    if let Some(conversation) = CONVERSATION.get().and_then(Option::as_ref) {
+        if let Err(err) = conversation.file_turn(prompt, &answer) {
+            eprintln!("fake-harness: {err}");
+            return Answered::No;
+        }
+    }
     emit(&json!({
         "type": "result", "subtype": "success", "is_error": false, "duration_ms": 5,
         "num_turns": 1, "result": answer, "session_id": session,
@@ -1127,6 +1163,238 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
         "total_cost_usd": 0.002,
     }));
     Answered::Yes
+}
+
+/// This launch's conversation, when the environment names a store to file it
+/// in — set once in `main`, before any turn reads it.
+static CONVERSATION: OnceLock<Option<Conversation>> = OnceLock::new();
+
+/// The context size a filed turn records when the journey names none.
+const DEFAULT_CONTEXT_TOKENS: u64 = 1000;
+
+/// One conversation, filed by directory the way Claude Code files its own:
+/// `<CLAUDE_CONFIG_DIR>/projects/<cwd as a directory name>/<token>.jsonl`, one
+/// JSON line per message, every assistant line carrying the `usage` its context
+/// size is read from.
+///
+/// Opt-in, on `FAKE_HARNESS_FILE_CONVERSATIONS=1`, because filing is a write
+/// into a config directory — and `CLAUDE_CONFIG_DIR` alone is no opt-in, since
+/// a suite run from inside Claude Code inherits the operator's own. A journey
+/// that does not opt in keeps this double's fixed session id and writes
+/// nothing, as every journey written before this did. A launch given
+/// `--resume <token>` continues that conversation under the same token, as
+/// Claude Code does; any other launch starts a new one under a token of its own,
+/// so two conversations never share one.
+struct Conversation {
+    /// The native session id this launch runs under.
+    token: String,
+    /// The token this launch was asked to resume, if it was.
+    resumed: Option<String>,
+    /// Where this launch's conversation is filed.
+    transcript: std::path::PathBuf,
+}
+
+impl Conversation {
+    /// This launch's conversation, `None` when no store is named, or why the
+    /// token it was asked to resume cannot name a transcript.
+    fn open(argv: &[String]) -> Result<Option<Self>, String> {
+        let Some(project) = project_dir() else {
+            return Ok(None);
+        };
+        let resumed = flag(argv, "--resume").map(file_token).transpose()?;
+        let token = resumed.clone().unwrap_or_else(mint_token);
+        Ok(Some(Self {
+            transcript: project.join(format!("{token}.jsonl")),
+            token,
+            resumed,
+        }))
+    }
+
+    /// Append one exchange — the prompt and the answer — to the transcript.
+    fn file_turn(&self, prompt: &str, answer: &str) -> Result<(), String> {
+        let mut usage = json!({"output_tokens": 5});
+        if let Some(tokens) = context_tokens()? {
+            usage["input_tokens"] = json!(tokens);
+            usage["cache_read_input_tokens"] = json!(0);
+            usage["cache_creation_input_tokens"] = json!(0);
+        }
+        append_lines(
+            &self.transcript,
+            &[
+                json!({"type": "user", "sessionId": self.token,
+                       "message": {"role": "user", "content": prompt}}),
+                json!({"type": "assistant", "sessionId": self.token,
+                       "message": {"model": "fake-model", "role": "assistant",
+                                   "content": [{"type": "text", "text": answer}],
+                                   "usage": usage}}),
+            ],
+        )
+    }
+
+    /// Append this turn's line to the journey's conversation log.
+    fn log(&self, side: &str) {
+        log_conversation(&json!({
+            "who": std::env::var("FAKE_HARNESS_WHO").ok(),
+            "side": side,
+            "resumed": self.resumed,
+            "token": self.token,
+            "cwd": std::env::current_dir().ok(),
+        }));
+    }
+}
+
+/// The directory this launch's conversations are filed in, when the journey
+/// opted in and `CLAUDE_CONFIG_DIR` names a store: Claude Code's spelling of the directory
+/// the launch runs in — every character that is not an ASCII letter or digit a
+/// `-`, one per UTF-16 unit — under the store's `projects/`.
+fn project_dir() -> Option<std::path::PathBuf> {
+    if std::env::var("FAKE_HARNESS_FILE_CONVERSATIONS").as_deref() != Ok("1") {
+        return None;
+    }
+    let store = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty())?;
+    let cwd = std::env::current_dir().ok()?;
+    let cwd = cwd.canonicalize().unwrap_or(cwd);
+    let mut name = String::new();
+    for ch in cwd.display().to_string().chars() {
+        if ch.is_ascii_alphanumeric() {
+            name.push(ch);
+        } else {
+            name.extend(std::iter::repeat_n('-', ch.len_utf16()));
+        }
+    }
+    Some(std::path::PathBuf::from(store).join("projects").join(name))
+}
+
+/// `token`, when it is one plain file name — no separator, no `.` or `..` —
+/// so joining it under the store cannot reach outside it.
+fn file_token(token: String) -> Result<String, String> {
+    let plain = !token.is_empty()
+        && token != "."
+        && token != ".."
+        && !token.contains(['/', '\\'])
+        && std::path::Path::new(&token).is_relative();
+    if plain {
+        Ok(token)
+    } else {
+        Err(format!("--resume {token:?} names no conversation file"))
+    }
+}
+
+/// A token no other conversation of this host has: the process and the clock.
+fn mint_token() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    format!("fake-{}-{nanos}", std::process::id())
+}
+
+/// `FAKE_HARNESS_CONTEXT_TOKENS`, read: the size a filed turn records, or
+/// `None` for a turn that records no usage at all.
+fn context_tokens() -> Result<Option<u64>, String> {
+    match std::env::var("FAKE_HARNESS_CONTEXT_TOKENS").as_deref() {
+        Err(_) => Ok(Some(DEFAULT_CONTEXT_TOKENS)),
+        Ok("none") => Ok(None),
+        Ok(raw) => raw.parse().map(Some).map_err(|_| {
+            format!("FAKE_HARNESS_CONTEXT_TOKENS must be a token count or `none`, got {raw:?}")
+        }),
+    }
+}
+
+/// Append `lines` to `path` as NDJSON, creating what holds it.
+fn append_lines(path: &std::path::Path, lines: &[Value]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+    }
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(&line.to_string());
+        text.push('\n');
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(|err| format!("cannot file the conversation at {}: {err}", path.display()))
+}
+
+/// Append one line to `FAKE_HARNESS_CONVERSATION_LOG`, when a journey named one.
+fn log_conversation(line: &Value) {
+    let Some(path) = std::env::var("FAKE_HARNESS_CONVERSATION_LOG")
+        .ok()
+        .and_then(|named| named_path(&named, "FAKE_HARNESS_CONVERSATION_LOG"))
+    else {
+        return;
+    };
+    let _ = append_lines(&path, std::slice::from_ref(line));
+}
+
+/// Claude Code's `/compact` of the conversation `--resume` names, on a fork:
+/// the fork's transcript is the original's, a `compact_boundary`, and one
+/// assistant line at a tenth of the size, and the stream reports the sizes the
+/// way Claude Code's does (`compact_metadata`, `compact_result`) under the
+/// fork's token. `FAKE_HARNESS_COMPACT=fail` reports a failed compaction and
+/// files nothing.
+fn compact(argv: &[String]) -> std::process::ExitCode {
+    let (Some(project), Some(Ok(token))) = (project_dir(), flag(argv, "--resume").map(file_token))
+    else {
+        eprintln!(
+            "fake-harness: a /compact needs FAKE_HARNESS_FILE_CONVERSATIONS=1, \
+             CLAUDE_CONFIG_DIR and --resume"
+        );
+        return exit(1);
+    };
+    let fork = mint_token();
+    log_conversation(&json!({"side": "compact", "resumed": token, "token": fork}));
+    let original = project.join(format!("{token}.jsonl"));
+    let Ok(transcript) = std::fs::read_to_string(&original) else {
+        eprintln!("fake-harness: no conversation at {}", original.display());
+        return exit(1);
+    };
+    emit(&json!({"type": "system", "subtype": "init", "session_id": fork}));
+    if std::env::var("FAKE_HARNESS_COMPACT").as_deref() == Ok("fail") {
+        emit(&json!({
+            "type": "result", "subtype": "success", "result": "", "session_id": fork,
+            "compact_result": "failed",
+            "compact_error": "the stand-in was told to refuse this compaction",
+        }));
+        return exit(1);
+    }
+    let before = transcript
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|line| line.pointer("/message/usage/input_tokens")?.as_u64())
+        .next_back()
+        .unwrap_or(0);
+    let after = (before / 10).max(1);
+    let mut filed = transcript;
+    for line in [
+        json!({"type": "system", "subtype": "compact_boundary", "sessionId": fork}),
+        json!({"type": "assistant", "sessionId": fork,
+               "message": {"model": "fake-model", "role": "assistant",
+                           "content": [{"type": "text", "text": "summary"}],
+                           "usage": {"input_tokens": after, "output_tokens": 5,
+                                     "cache_read_input_tokens": 0,
+                                     "cache_creation_input_tokens": 0}}}),
+    ] {
+        filed.push_str(&line.to_string());
+        filed.push('\n');
+    }
+    if let Err(err) = std::fs::write(project.join(format!("{fork}.jsonl")), filed) {
+        eprintln!("fake-harness: cannot file the compacted fork: {err}");
+        return exit(1);
+    }
+    emit(&json!({
+        "type": "system", "subtype": "compact_boundary", "session_id": fork,
+        "compact_metadata": {"pre_tokens": before, "post_tokens": after},
+    }));
+    emit(&json!({
+        "type": "result", "subtype": "success", "result": "", "session_id": fork,
+        "compact_result": "success",
+        "usage": {"input_tokens": 3, "output_tokens": 2},
+    }));
+    exit(0)
 }
 
 /// What the one tool call this double makes returns.

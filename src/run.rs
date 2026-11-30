@@ -295,6 +295,27 @@ pub struct Request {
     /// the graph, and none is re-emitted. `None` follows nothing, and a run's
     /// clocks still reset on its own events.
     pub follow_events: Option<PathBuf>,
+    /// An earlier run whose two-party members' agent-side conversations this
+    /// run's namesakes continue — see [`Continues`]. `None` starts every
+    /// conversation fresh, as every run did before this field existed.
+    pub continues: Option<Continues>,
+}
+
+/// What a run continues: an earlier run of this `state_dir`, by the id its
+/// [`Started`] named.
+///
+/// The caller names no session and no directory. Each two-party member reads
+/// the control record its namesake kept in that run
+/// (`<state_dir>/<run>/members/<member>/control.json`), which holds the worker
+/// address onejudge reported, and continues that conversation when the address
+/// was filed under this run's own directory — see [`crate::continuation`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Continues {
+    /// The earlier run.
+    pub run: RunId,
+    /// The context size above which an earlier conversation is compacted before
+    /// the member's first turn. `None` compacts nothing.
+    pub compact_above_tokens: Option<u64>,
 }
 
 /// A run that has started: what a caller needs to watch or cancel it.
@@ -1359,6 +1380,19 @@ fn run_announcing(
             background: graph.is_background(name),
         };
         let mut invocation = invoke::build(member, &context, &mut resolver)?;
+        // A two-party member's agent side is what a continuing run continues; a
+        // judge-only run starts no agent side, so there is nothing to continue.
+        if let (Some(continues), invoke::Launch::Judge(launch), None) =
+            (&request.continues, &mut invocation.launch, judging)
+        {
+            launch.continuation = Some(crate::continuation::Continuation {
+                member: MemberName::parse(name)?,
+                from_run: continues.run.clone(),
+                state_dir: request.state_dir.clone(),
+                compact_above_tokens: continues.compact_above_tokens,
+                oneharness_bin: request.oneharness_bin.clone(),
+            });
+        }
         if let Some(judging) = judging {
             bar = Some(crate::judge_only::arm(
                 &mut invocation,
