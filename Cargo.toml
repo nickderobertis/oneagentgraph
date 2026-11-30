@@ -488,7 +488,14 @@ test-doubles = []
 # spawned `oneharness` CLI below 0.30.0 — which is why the `justfile` pin moved
 # with it. Nothing this crate calls changed from 0.23.1. `tests/e2e/judge_only.rs`
 # judges through a config carrying the key.
-onejudge = { version = "0.23.5", features = ["cli"] }
+# **0.24.1 is what is linked**, moved in lockstep with oneharness-core 0.36.0
+# below: its published requirement is `^0.36.0`, which 0.23.5's `^0.34.0`
+# excludes. 0.24.0's break is additive here — `Settings::agent_session` and the
+# exported `agent_session_name` / `supervisor_session_name`, whose defaults are
+# the `<base>-skill` / `<base>-user` names `src/judge.rs` already derives — and
+# from it onejudge refuses a spawned `oneharness` CLI below 0.32.0, so the
+# `justfile` pin moved with it.
+onejudge = { version = "0.24.1", features = ["cli"] }
 # llmlint: ignore-end[changed_behavior_has_e2e]
 # The typed message bus, linked rather than restated — the *generic* core alone.
 # The envelope's shape, the filter grammar, the payload bounds and redaction, the
@@ -706,7 +713,14 @@ schemars = { version = "1", features = ["preserve_order"] }
 # `[sync]` section, 0.33.0 a per-run allowlist) that this crate neither builds
 # nor restates; `EventSink`, `run_supervised` and `ProcessSupervisor` are
 # unchanged.
-oneharness-core = "0.34.0"
+# 0.36.0 is what is linked, in lockstep with onejudge 0.24.1 above; a consumer
+# linking this crate beside core 0.36 resolves one core. It crosses 0.35.0's
+# break (a replaced system prompt, Claude images with a schema, a native Codex
+# schema — `RunRequest` fields the literal in `src/harness.rs` defaults), the
+# 0.35.x usage and crush fixes, 0.35.4's session resumability report, and
+# 0.36.0's recording of sessions oneharness did not launch; none is a surface
+# this crate builds or restates.
+oneharness-core = "0.36.0"
 clap = { version = "4.6", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps JSON object keys in insertion order, so a re-serialized
