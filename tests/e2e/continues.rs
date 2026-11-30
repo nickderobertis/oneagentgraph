@@ -529,31 +529,40 @@ fn a_conversation_at_or_below_the_threshold_or_with_none_is_continued_uncompacte
     let earlier = journey.first(&[("FAKE_HARNESS_CONTEXT_TOKENS", "5000")]);
     let token = journey.earlier_token(&earlier, "alpha");
 
-    // Exactly at the threshold: only a conversation *larger* is compacted.
-    let run = journey.second(
-        &earlier,
-        &journey.dir_a(),
+    // Exactly at the threshold (only a conversation *larger* is compacted),
+    // above it, and with no threshold at all, each continuing the same earlier
+    // run, so each case is marked from where the one before it ended.
+    let thresholds: [&[&str]; 3] = [
         &["--compact-above-tokens", "5000"],
+        &["--compact-above-tokens", "6000"],
         &[],
-    );
+    ];
+    let mut mark = journey.again(&earlier);
+    for extra in thresholds {
+        mark = journey.again(&mark);
+        let run = journey.second(
+            &mark,
+            &journey.dir_a(),
+            extra,
+            &[("FAKE_HARNESS_CONTEXT_TOKENS", "5000")],
+        );
 
-    let payload = continued(&run, "alpha");
-    assert_eq!(payload["status"], "continued", "{payload}");
-    assert_eq!(payload["context_tokens"], 5000);
-    assert_eq!(payload.get("context_tokens_after"), None);
-    assert!(
-        journey
-            .reads_since(&earlier)
-            .iter()
-            .all(|read| !read.starts_with("compact")),
-        "{:?}",
-        journey.verbs()
-    );
-    assert_eq!(
-        journey.since(&earlier, "alpha", "agent")[0]["resumed"],
-        token.as_str()
-    );
-    // No threshold at all is the first journey's case, with the same answer.
+        let payload = continued(&run, "alpha");
+        assert_eq!(payload["status"], "continued", "{extra:?}: {payload}");
+        assert_eq!(payload["context_tokens"], 5000, "{extra:?}: {payload}");
+        assert_eq!(payload.get("context_tokens_after"), None, "{extra:?}");
+        let reads = journey.reads_since(&mark);
+        assert!(
+            reads.iter().all(|read| !read.starts_with("compact")),
+            "{extra:?} compacted: {reads:?}"
+        );
+        assert_eq!(reads.len(), 1, "{extra:?}: {reads:?}");
+        assert_eq!(
+            journey.since(&mark, "alpha", "agent")[0]["resumed"],
+            token.as_str(),
+            "{extra:?} did not continue the earlier conversation"
+        );
+    }
 }
 
 #[test]
