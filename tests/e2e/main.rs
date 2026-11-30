@@ -30,9 +30,20 @@ mod events;
 mod history_store;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 mod interrupt;
+// llmlint: ignore-block[e2e_not_mocked] the journeys are in
+// tests/e2e/continues.rs, which declares the paid-harness seam itself. Its
+// `oneharness_bin` wrapper is the run's own input — the binary a caller names —
+// and it executes the real `oneharness` for every verb except, in four
+// journeys, a `session context` or `compact` that must exit non-zero with a
+// known stderr or print something that is not its document: failures the real
+// binary at the pinned release cannot be made to produce on demand, and which
+// the task's acceptance criteria name this wrapper to drive. The run under test
+// spawns it, reads its exit status and output, and decides from them exactly
+// as it does from the real binary's. This line only names the module.
 // The journeys drive a POSIX-shell `oneharness_bin` wrapper; see the module.
 #[cfg(unix)]
 mod continues;
+// llmlint: ignore-end[e2e_not_mocked]
 // llmlint: ignore-block[e2e_not_mocked] the same declaration `mod panel;` below
 // carries, for the same reason: the journeys are in tests/e2e/judge_only.rs,
 // which declares it itself — the paid harness process is the one sanctioned

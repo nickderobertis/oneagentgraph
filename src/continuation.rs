@@ -292,14 +292,12 @@ impl Decider<'_> {
         // complete exits 1 *with* the document saying why, and that reason is
         // better than the bare status.
         match serde_json::from_slice::<CompactOutcome>(&output.stdout) {
-            Ok(outcome)
-                if outcome.status == CompactStatus::Completed && output.status.success() =>
-            {
+            Ok(outcome) if outcome.status == COMPLETED && output.status.success() => {
                 Ok(outcome.context_tokens_after)
             }
             Ok(outcome) => Err(format!(
                 "oneharness reported it {} ({})",
-                outcome.status.as_str(),
+                outcome.status,
                 outcome.error.unwrap_or_else(|| format!(
                     "{}; {}",
                     exit_status(&output),
@@ -397,34 +395,22 @@ enum ContextStatus {
 
 /// The part of `oneharness compact --format json`'s report this reads —
 /// restated, and held to its producer, on [`SessionContext`]'s terms.
+///
+/// `status` stays the producer's word rather than an enum of its four: the one
+/// this decides on is [`COMPLETED`], which the journeys read off the pinned
+/// binary, and any other is quoted as oneharness spelled it — so no spelling
+/// here can drift from one nothing exercises.
 #[derive(Debug, Deserialize)]
 struct CompactOutcome {
-    status: CompactStatus,
+    status: String,
     #[serde(default)]
     context_tokens_after: Option<u64>,
     #[serde(default)]
     error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum CompactStatus {
-    Completed,
-    Cancelled,
-    Failed,
-    Unsupported,
-}
-
-impl CompactStatus {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Completed => "completed",
-            Self::Cancelled => "cancelled",
-            Self::Failed => "failed",
-            Self::Unsupported => "unsupported",
-        }
-    }
-}
+/// The [`CompactOutcome::status`] of a compaction that completed.
+const COMPLETED: &str = "completed";
 
 /// Name `session` as the agent side's `agent_session:` in the member's
 /// effective onejudge config, so onejudge threads its worker turns under it.

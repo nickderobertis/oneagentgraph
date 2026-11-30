@@ -54,7 +54,9 @@ const REFUSED_LINE: &str = "the stand-in session store is unreadable";
 /// it to `$CONTINUES_REAL_ONEHARNESS` — except a `session context` when
 /// `$CONTINUES_SESSION_CONTEXT` says to exit 3 with [`REFUSED_LINE`] (`fail`)
 /// or to exit 0 with prose (`garbage`), and a `compact` when
-/// `$CONTINUES_COMPACT` says the same of it, with [`CRASHED_LINE`] and exit 4.
+/// `$CONTINUES_COMPACT` says the same of it, with [`CRASHED_LINE`] and exit 4 —
+/// or, for `hang`, writes its pid to `$CONTINUES_COMPACT_MARKER` and becomes a
+/// compaction that never ends, still carrying the stamp it was started with.
 const WRAPPER: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$CONTINUES_VERB_LOG"
 if [ "$1 $2" = "session context" ]; then
@@ -67,6 +69,7 @@ if [ "$1" = "compact" ]; then
   case "$CONTINUES_COMPACT" in
     fail) echo "the stand-in compaction crashed" >&2; exit 4 ;;
     garbage) echo "this is not a compaction report"; exit 0 ;;
+    hang) echo $$ > "$CONTINUES_COMPACT_MARKER"; exec sleep 600 ;;
   esac
 fi
 exec "$CONTINUES_REAL_ONEHARNESS" "$@"
@@ -138,6 +141,27 @@ impl Journey {
 
     /// Run the graph in `dir` with these extra arguments and environment.
     fn run(&self, dir: &Path, extra: &[&str], env: &[(&str, &str)]) -> Run {
+        self.invoke(dir, extra, env, |args, all| {
+            self.workspace.run_with(args, all)
+        })
+    }
+
+    /// [`run`](Self::run), left running.
+    fn spawn(&self, dir: &Path, extra: &[&str], env: &[(&str, &str)]) -> std::process::Child {
+        self.invoke(dir, extra, env, |args, all| {
+            self.workspace.spawn_with(args, all)
+        })
+    }
+
+    /// The binary's arguments and environment for one run in `dir`, handed to
+    /// `start`.
+    fn invoke<T>(
+        &self,
+        dir: &Path,
+        extra: &[&str],
+        env: &[(&str, &str)],
+        start: impl FnOnce(&[&str], &[(&str, &str)]) -> T,
+    ) -> T {
         let dir = dir.display().to_string();
         let mut args = vec!["run", "./graph.yaml", "--task", TASK, "--dir", &dir];
         args.extend_from_slice(extra);
@@ -159,7 +183,21 @@ impl Journey {
             ("FAKE_HARNESS_CONVERSATION_LOG", &conversations),
         ];
         all.extend_from_slice(env);
-        self.workspace.run_with(&args, &all)
+        start(&args, &all)
+    }
+
+    /// What `oneagentgraph render` makes of `run`'s stored stream.
+    fn rendered(&self, run: &Run) -> String {
+        let stored = self
+            .workspace
+            .state()
+            .join(run_id(run))
+            .join(oneagentgraph::run::EVENTS_FILE);
+        let rendered = self
+            .workspace
+            .run(&["render", &stored.display().to_string()]);
+        rendered.expect_code(0);
+        rendered.stdout
     }
 
     /// The first run: no `--continues`, in directory A.
@@ -395,27 +433,15 @@ fn a_second_run_continues_each_workers_own_conversation_and_starts_each_supervis
         completed(&run, member);
     }
     // `--output text` and `render` say the same, a line per member.
-    let stored = journey
-        .workspace
-        .state()
-        .join(run_id(&run))
-        .join(oneagentgraph::run::EVENTS_FILE);
-    let rendered = journey
-        .workspace
-        .run(&["render", &stored.display().to_string()]);
-    rendered.expect_code(0);
+    let rendered = journey.rendered(&run);
     for member in ["alpha", "beta"] {
         let expected = format!(
             " {member} conversation-continued continued from {} ({DEFAULT_CONTEXT_TOKENS} tokens)",
             earlier.id
         );
         assert!(
-            rendered
-                .stdout
-                .lines()
-                .any(|line| line.ends_with(&expected)),
-            "no {expected:?} in:\n{}",
-            rendered.stdout
+            rendered.lines().any(|line| line.ends_with(&expected)),
+            "no {expected:?} in:\n{rendered}"
         );
     }
     // Each read is of the worker's own recorded session, in directory A.
@@ -486,6 +512,15 @@ fn a_conversation_above_the_threshold_is_compacted_before_the_first_turn() {
     );
     assert_eq!(since[first_turn]["resumed"], fork);
     completed(&run, "alpha");
+    let expected = format!(
+        " alpha conversation-continued compacted from {} (5000 -> 500 tokens)",
+        earlier.id
+    );
+    let rendered = journey.rendered(&run);
+    assert!(
+        rendered.lines().any(|line| line.ends_with(&expected)),
+        "no {expected:?} in:\n{rendered}"
+    );
 }
 
 #[test]
@@ -494,10 +529,11 @@ fn a_conversation_at_or_below_the_threshold_or_with_none_is_continued_uncompacte
     let earlier = journey.first(&[("FAKE_HARNESS_CONTEXT_TOKENS", "5000")]);
     let token = journey.earlier_token(&earlier, "alpha");
 
+    // Exactly at the threshold: only a conversation *larger* is compacted.
     let run = journey.second(
         &earlier,
         &journey.dir_a(),
-        &["--compact-above-tokens", "9000"],
+        &["--compact-above-tokens", "5000"],
         &[],
     );
 
@@ -662,6 +698,54 @@ fn a_detached_run_is_handed_the_continuation_and_its_threshold() {
 }
 
 #[test]
+fn a_cancel_reaps_a_compaction_still_in_flight() {
+    let journey = Journey::new(&["alpha"]);
+    let earlier = journey.first(&[("FAKE_HARNESS_CONTEXT_TOKENS", "5000")]);
+    let marker = journey.workspace.at("compacting");
+    let named = marker.display().to_string();
+
+    let child = journey.spawn(
+        &journey.dir_a(),
+        &["--continues", &earlier.id, "--compact-above-tokens", "4000"],
+        &[
+            ("CONTINUES_COMPACT", "hang"),
+            ("CONTINUES_COMPACT_MARKER", &named),
+        ],
+    );
+    until("the compaction to start", || marker.exists());
+    let state = journey.workspace.state();
+    let running = std::fs::read_dir(&state)
+        .expect("the state directory")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .find(|run| *run != earlier.id)
+        .expect("the continuing run recorded itself");
+    let scratch = state
+        .join(&running)
+        .join("members/alpha")
+        .display()
+        .to_string();
+    assert!(
+        !oneagentgraph::scratch::stamped_for(&scratch).is_empty(),
+        "the compaction in flight is not stamped for its member"
+    );
+
+    journey
+        .workspace
+        .run(&["cancel", &running, "alpha", "--kill"])
+        .expect_code(0);
+
+    until("the compaction to be reaped", || {
+        oneagentgraph::scratch::stamped_for(&scratch).is_empty()
+    });
+    let output = child.wait_with_output().expect("the run exits");
+    assert!(
+        output.status.code().is_some(),
+        "the cancelled run never exited"
+    );
+}
+
+#[test]
 fn an_oneharness_bin_that_cannot_start_says_so_before_the_member_dies() {
     let journey = Journey::new(&["alpha"]);
     let earlier = journey.first(&[]);
@@ -777,6 +861,16 @@ fn a_second_run_in_another_directory_starts_the_worker_fresh() {
     let a = journey.dir_a().display().to_string();
     let b = journey.dir_b().display().to_string();
     assert_fresh_without_reading(&journey, &earlier, &run, &[&a, &b]);
+    let opening = format!(
+        " alpha conversation-continued fresh from {}: the earlier conversation was filed \
+         under {a}",
+        earlier.id
+    );
+    let rendered = journey.rendered(&run);
+    assert!(
+        rendered.lines().any(|line| line.contains(&opening)),
+        "no {opening:?} in:\n{rendered}"
+    );
 }
 
 #[test]

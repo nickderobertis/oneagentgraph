@@ -353,7 +353,15 @@ fn main() -> std::process::ExitCode {
     if argv.iter().any(|arg| arg == "--fork-session") {
         return compact(&argv);
     }
-    let _ = CONVERSATION.set(Conversation::open(&argv));
+    match Conversation::open(&argv) {
+        Ok(conversation) => {
+            let _ = CONVERSATION.set(conversation);
+        }
+        Err(err) => {
+            eprintln!("fake-harness: {err}");
+            return exit(2);
+        }
+    }
     // The turn arrives in two halves and both matter: the task is the `-p`
     // prompt, and the merged base-plus-persona instructions are the
     // `--append-system-prompt` claude-code takes a system prompt on. A double
@@ -1187,16 +1195,19 @@ struct Conversation {
 }
 
 impl Conversation {
-    /// This launch's conversation, or `None` when no store is named.
-    fn open(argv: &[String]) -> Option<Self> {
-        let project = project_dir()?;
-        let resumed = flag(argv, "--resume");
+    /// This launch's conversation, `None` when no store is named, or why the
+    /// token it was asked to resume cannot name a transcript.
+    fn open(argv: &[String]) -> Result<Option<Self>, String> {
+        let Some(project) = project_dir() else {
+            return Ok(None);
+        };
+        let resumed = flag(argv, "--resume").map(file_token).transpose()?;
         let token = resumed.clone().unwrap_or_else(mint_token);
-        Some(Self {
+        Ok(Some(Self {
             transcript: project.join(format!("{token}.jsonl")),
             token,
             resumed,
-        })
+        }))
     }
 
     /// Append one exchange — the prompt and the answer — to the transcript.
@@ -1252,6 +1263,21 @@ fn project_dir() -> Option<std::path::PathBuf> {
         }
     }
     Some(std::path::PathBuf::from(store).join("projects").join(name))
+}
+
+/// `token`, when it is one plain file name — no separator, no `.` or `..` —
+/// so joining it under the store cannot reach outside it.
+fn file_token(token: String) -> Result<String, String> {
+    let plain = !token.is_empty()
+        && token != "."
+        && token != ".."
+        && !token.contains(['/', '\\'])
+        && std::path::Path::new(&token).is_relative();
+    if plain {
+        Ok(token)
+    } else {
+        Err(format!("--resume {token:?} names no conversation file"))
+    }
 }
 
 /// A token no other conversation of this host has: the process and the clock.
@@ -1311,7 +1337,8 @@ fn log_conversation(line: &Value) {
 /// fork's token. `FAKE_HARNESS_COMPACT=fail` reports a failed compaction and
 /// files nothing.
 fn compact(argv: &[String]) -> std::process::ExitCode {
-    let (Some(project), Some(token)) = (project_dir(), flag(argv, "--resume")) else {
+    let (Some(project), Some(Ok(token))) = (project_dir(), flag(argv, "--resume").map(file_token))
+    else {
         eprintln!(
             "fake-harness: a /compact needs FAKE_HARNESS_FILE_CONVERSATIONS=1, \
              CLAUDE_CONFIG_DIR and --resume"
