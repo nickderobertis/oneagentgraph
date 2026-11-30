@@ -310,6 +310,7 @@ pub fn run(
         state_dir: request.state_dir.clone(),
         oneharness_bin: request.oneharness_bin.clone(),
         follow_events: None,
+        continues: None,
     };
     crate::run::judge(&run, sink, env, &judging)
 }

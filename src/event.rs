@@ -244,6 +244,10 @@ pub enum EventKind {
     GraphStarted,
     /// A member's first process started.
     MemberStarted,
+    /// How a continuing run's two-party member starts its agent side: the
+    /// earlier run's conversation continued, compacted first, or a fresh one and
+    /// why; see [`ConversationContinued`].
+    ConversationContinued,
     /// One of a member's declared pre-turn commands ran, and this is what it
     /// contributed to the turn about to begin; see [`PreTurnContext`].
     PreTurnContext,
@@ -290,9 +294,10 @@ pub enum EventKind {
 
 impl EventKind {
     /// Every kind, in the order the contract lists them.
-    pub const ALL: [EventKind; 19] = [
+    pub const ALL: [EventKind; 20] = [
         EventKind::GraphStarted,
         EventKind::MemberStarted,
+        EventKind::ConversationContinued,
         EventKind::PreTurnContext,
         EventKind::TurnStarted,
         EventKind::TurnActivity,
@@ -324,6 +329,7 @@ impl EventKind {
         match self {
             EventKind::GraphStarted => "graph-started",
             EventKind::MemberStarted => "member-started",
+            EventKind::ConversationContinued => "conversation-continued",
             EventKind::PreTurnContext => "pre-turn-context",
             EventKind::TurnStarted => "turn-started",
             EventKind::TurnActivity => "turn-activity",
@@ -1313,6 +1319,56 @@ pub struct OneharnessSession {
     pub truncated: bool,
 }
 
+/// The payload of an [`EventKind::ConversationContinued`] event: how one
+/// two-party member of a run given `run::Request::continues` starts its agent
+/// side, published once, before that member's first turn.
+///
+/// `status` is one of [`CONTINUED`], [`COMPACTED`] and [`FRESH`]. It is a string
+/// rather than an enum because the field is the wire contract a consumer reads
+/// it by — `docs/contract.md` names its type — and the three constants are where
+/// the words are spelled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationContinued {
+    /// The member whose agent side this is.
+    pub member: String,
+    /// The earlier run its namesake's conversation was looked for in.
+    #[schemars(with = "String")]
+    pub from_run: crate::run::RunId,
+    // llmlint: ignore-block[invalid_states_unrepresentable] the type of this
+    // field is named by the approved contract (`status: String`), which a
+    // consumer in another repository builds against; the three values are the
+    // constants below, and every value this crate writes is one of them.
+    /// [`CONTINUED`], [`COMPACTED`] or [`FRESH`].
+    pub status: String,
+    // llmlint: ignore-end[invalid_states_unrepresentable]
+    /// Why the member starts fresh, or what is not known about the conversation
+    /// it continues; absent when there is nothing to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The earlier conversation's context size, as `oneharness session context`
+    /// read it; absent when no answer was read or it named none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    /// The context size after a compaction that completed; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens_after: Option<u64>,
+    /// Whether the emitter cut `reason` at [`MAX_PAYLOAD_TEXT_BYTES`] — see
+    /// [`JudgeDecided::truncated`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+/// [`ConversationContinued::status`] for a member that continues the earlier
+/// conversation as it was.
+pub const CONTINUED: &str = "continued";
+/// [`ConversationContinued::status`] for a member that continues the earlier
+/// conversation after compacting it.
+pub const COMPACTED: &str = "compacted";
+/// [`ConversationContinued::status`] for a member that starts a new
+/// conversation, exactly as a run with nothing to continue does.
+pub const FRESH: &str = "fresh";
+
 /// Which side of a two-party conversation an event came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -1584,6 +1640,7 @@ payload_messages! {
     FallbackAdvanced => FallbackAdvanced, "fallback-advanced", 1;
     OneharnessSession => OneharnessSession, "oneharness-session", 1;
     MemberDied => MemberDied, "member-died", 1;
+    ConversationContinued => ConversationContinued, "conversation-continued", 1;
 }
 
 /// Stamps this process's events and writes them where the run said, through the
@@ -2242,7 +2299,7 @@ mod tests {
         let registry = registry();
         let ids: Vec<String> = registry.ids().iter().map(ToString::to_string).collect();
         let declared = payload_schemas();
-        assert_eq!(declared.len(), 15);
+        assert_eq!(declared.len(), 16);
         for (kind, schema) in &declared {
             // A version moves with any change to its payload's shape: the turn
             // records lost their always-present content fields, and the two

@@ -89,6 +89,16 @@ pub struct RunArgs {
     /// filters. A path that does not exist yet is waited for.
     #[arg(long, value_name = "PATH")]
     pub follow_events: Option<PathBuf>,
+    /// Continue the agent-side conversations an earlier run of this state
+    /// directory held, member by namesake, when that run worked in this run's
+    /// directory. A member with nothing to continue starts fresh, and every
+    /// member says which it did on a `conversation-continued` envelope.
+    #[arg(long, value_name = "RUN_ID", conflicts_with = "judge_only")]
+    pub continues: Option<String>,
+    /// With `--continues`: compact an earlier conversation whose context is
+    /// larger than this many tokens before the member's first turn.
+    #[arg(long, value_name = "N", requires = "continues")]
+    pub compact_above_tokens: Option<u64>,
     /// How to render the events. `text` is a deterministic rendering of the same
     /// events, never separate content.
     #[arg(long, value_enum, default_value_t = OutputFormat::Json)]

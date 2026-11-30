@@ -1374,9 +1374,9 @@ dependencies = [
 
 [[package]]
 name = "onejudge"
-version = "0.23.5"
+version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "104e0d7e3bb28561b88b99054bd0133e15a4dedfb04d81736dac2e1e2e31661d"
+checksum = "1369430bc596ef213f59dba610987646205d1754f6fa4dace06b1d11d5bf36af"
 dependencies = [
  "clap",
  "oneharness-core",
@@ -2123,7 +2123,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

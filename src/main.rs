@@ -167,6 +167,21 @@ fn requested_filter(args: &RunArgs) -> Result<Option<EventFilter>, Error> {
     Ok(Some(filter))
 }
 
+/// `--continues` and `--compact-above-tokens`, parsed: the run id is held to the
+/// alphabet a run id is minted in before it is joined onto the state directory.
+fn requested_continues(args: &RunArgs) -> Result<Option<run::Continues>, Error> {
+    args.continues
+        .as_deref()
+        .map(|raw| {
+            Ok(run::Continues {
+                run: run::RunId::parse(raw)
+                    .map_err(|err| Error::InvalidConfig(format!("`--continues`: {err}")))?,
+                compact_above_tokens: args.compact_above_tokens,
+            })
+        })
+        .transpose()
+}
+
 /// `oneagentgraph run`.
 fn run_graph(args: RunArgs, env: &BTreeMap<String, String>) -> Result<i32, Error> {
     if args.judge_only {
@@ -191,6 +206,7 @@ fn run_graph(args: RunArgs, env: &BTreeMap<String, String>) -> Result<i32, Error
         state_dir: state_dir(env),
         oneharness_bin: oneharness_bin(env),
         follow_events: args.follow_events.clone(),
+        continues: requested_continues(&args)?,
     };
     if args.detach {
         return detach(&args, env);
@@ -346,6 +362,12 @@ fn detach(args: &RunArgs, env: &BTreeMap<String, String>) -> Result<i32, Error> 
     }
     if let Some(path) = &args.follow_events {
         command.arg("--follow-events").arg(path);
+    }
+    if let Some(run) = &args.continues {
+        command.args(["--continues", run]);
+    }
+    if let Some(threshold) = args.compact_above_tokens {
+        command.args(["--compact-above-tokens", &threshold.to_string()]);
     }
     let child = command
         .stdin(std::process::Stdio::null())

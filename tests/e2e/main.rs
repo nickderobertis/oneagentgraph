@@ -30,6 +30,9 @@ mod events;
 mod history_store;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 mod interrupt;
+// The journeys drive a POSIX-shell `oneharness_bin` wrapper; see the module.
+#[cfg(unix)]
+mod continues;
 // llmlint: ignore-block[e2e_not_mocked] the same declaration `mod panel;` below
 // carries, for the same reason: the journeys are in tests/e2e/judge_only.rs,
 // which declares it itself — the paid harness process is the one sanctioned

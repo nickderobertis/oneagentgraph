@@ -24,13 +24,14 @@ use oneagentgraph::error::{
     Error, EXIT_INVALID_CONFIG, EXIT_MEMBER_FAILED, EXIT_NO_CONTROLLABLE_TURN, EXIT_SUCCESS,
 };
 use oneagentgraph::event::{
-    session_label, Artifact, AttemptedCandidate, Cause, CronFired, CronReset, Dimensions,
-    Disposition, Envelope, EventFilter, EventKind, FallbackAdvanced, Labels, MatchFields, Matcher,
-    MemberDied, MemberStarted, NoteAccepted, NoteAdmitted, NoteWithdrawn, OneharnessSession,
-    Origin, Party, PreTurnContext, PreTurnOutcome, ResetCause, Role, Runner, Source, TurnActivity,
-    TurnCompleted, TurnInterrupted, TurnMessage, TurnStarted, UndeliveredReason, Usage,
-    WithdrawnReason, ENVELOPE_VERSION, MAX_ACTIVITY_DETAIL_CHARS, MAX_PAYLOAD_TEXT_BYTES,
-    MAX_SESSION_CHARS, ONEHARNESS_SESSION_ARTIFACT, SESSION_LABEL, SOURCE_WORD,
+    session_label, Artifact, AttemptedCandidate, Cause, ConversationContinued, CronFired,
+    CronReset, Dimensions, Disposition, Envelope, EventFilter, EventKind, FallbackAdvanced, Labels,
+    MatchFields, Matcher, MemberDied, MemberStarted, NoteAccepted, NoteAdmitted, NoteWithdrawn,
+    OneharnessSession, Origin, Party, PreTurnContext, PreTurnOutcome, ResetCause, Role, Runner,
+    Source, TurnActivity, TurnCompleted, TurnInterrupted, TurnMessage, TurnStarted,
+    UndeliveredReason, Usage, WithdrawnReason, ENVELOPE_VERSION, MAX_ACTIVITY_DETAIL_CHARS,
+    MAX_PAYLOAD_TEXT_BYTES, MAX_SESSION_CHARS, ONEHARNESS_SESSION_ARTIFACT, SESSION_LABEL,
+    SOURCE_WORD,
 };
 use oneagentgraph::liveness::{
     BACKGROUND_ENV, DEFAULT_HEARTBEAT_TIMEOUT, DEFAULT_STALL_TIMEOUT, HEARTBEAT_TIMEOUT_ENV,
@@ -53,6 +54,7 @@ const README: &str = include_str!("../README.md");
 const ALL_EVENT_KINDS: &[EventKind] = &[
     EventKind::GraphStarted,
     EventKind::MemberStarted,
+    EventKind::ConversationContinued,
     EventKind::PreTurnContext,
     EventKind::TurnStarted,
     EventKind::TurnActivity,
@@ -976,6 +978,7 @@ fn a_run_names_the_stream_it_follows() {
         state_dir: std::path::PathBuf::from("/state"),
         oneharness_bin: "oneharness".to_string(),
         follow_events: Some(std::path::PathBuf::from("/runs/pipeline/events.jsonl")),
+        continues: None,
     };
     assert_eq!(
         request.follow_events.as_deref(),
@@ -1002,6 +1005,141 @@ fn a_run_names_the_stream_it_follows() {
         Some(std::path::Path::new("/runs/pipeline/events.jsonl"))
     );
     assert!(fenced_block("").contains("[--follow-events PATH]"));
+}
+
+/// A run names the earlier run it continues, and every continuing member says
+/// how its agent side started: the request field, the two flags and the
+/// payload are the ones the contract declares, field for field and type for
+/// type, and the documented example reads back through the payload type.
+#[test]
+fn the_documented_continuation_surface_is_the_one_this_build_exports() {
+    use clap::Parser as _;
+    use oneagentgraph::run::Continues;
+
+    let earlier = RunId::parse("node-scope-1792401955594-3399723").expect("a run id");
+    let request = oneagentgraph::run::Request {
+        graph: ConfigRef("./graph.yaml".to_string()),
+        task: None,
+        dir: std::path::PathBuf::from("."),
+        labels: Vec::new(),
+        overrides: Vec::new(),
+        filter: None,
+        state_dir: std::path::PathBuf::from("/state"),
+        oneharness_bin: "oneharness".to_string(),
+        follow_events: None,
+        continues: Some(Continues {
+            run: earlier.clone(),
+            compact_above_tokens: Some(150_000),
+        }),
+    };
+    // Destructured whole, so a field the contract does not name — or one it
+    // names with another type — fails to compile here.
+    let Some(Continues {
+        run,
+        compact_above_tokens,
+    }) = request.continues
+    else {
+        panic!("the request continues a run")
+    };
+    let (_, _): (RunId, Option<u64>) = (run, compact_above_tokens);
+    assert!(CONTRACT.contains("`run::Request::continues: Option<Continues>`"));
+    let declared = fenced_block("rust continues");
+    assert!(declared.contains(
+        "pub struct Continues { pub run: RunId, pub compact_above_tokens: Option<u64> }"
+    ));
+    assert!(declared.contains(
+        "pub struct ConversationContinued { pub member: String, pub from_run: RunId, pub \
+         status: String, pub reason: Option<String>, pub context_tokens: Option<u64>, pub \
+         context_tokens_after: Option<u64> }"
+    ));
+
+    let documented: Value = serde_json::from_str(&fenced_block("json conversation-continued"))
+        .expect("the documented payload is JSON");
+    let payload: ConversationContinued =
+        serde_json::from_value(documented.clone()).expect("the documented payload reads");
+    let ConversationContinued {
+        member,
+        from_run,
+        status,
+        reason,
+        context_tokens,
+        context_tokens_after,
+        truncated,
+    } = payload.clone();
+    let _: (
+        String,
+        RunId,
+        String,
+        Option<String>,
+        Option<u64>,
+        Option<u64>,
+        bool,
+    ) = (
+        member,
+        from_run,
+        status.clone(),
+        reason,
+        context_tokens,
+        context_tokens_after,
+        truncated,
+    );
+    assert_eq!(
+        serde_json::to_value(&payload).expect("serializes"),
+        documented
+    );
+    // The three statuses are the constants this build writes, and the
+    // paragraph names exactly those.
+    let paragraph = CONTRACT
+        .lines()
+        .find(|line| line.starts_with("- **Continuing an earlier run.**"))
+        .expect("the contract declares continuing a run");
+    let words = backticked_in(paragraph);
+    for status in [
+        oneagentgraph::event::CONTINUED,
+        oneagentgraph::event::COMPACTED,
+        oneagentgraph::event::FRESH,
+    ] {
+        assert!(
+            words.contains(&status.to_string()),
+            "`{status}` is undocumented"
+        );
+    }
+    assert!(
+        words.contains(&status),
+        "the example's status is not a documented one"
+    );
+    assert_eq!(
+        EventKind::from_wire("conversation-continued"),
+        Some(EventKind::ConversationContinued)
+    );
+
+    let parsed = oneagentgraph::cli::Cli::try_parse_from([
+        "oneagentgraph",
+        "run",
+        "./graph.yaml",
+        "--continues",
+        earlier.as_str(),
+        "--compact-above-tokens",
+        "150000",
+    ])
+    .expect("the flags parse");
+    let oneagentgraph::cli::Command::Run(args) = parsed.command else {
+        panic!("a run")
+    };
+    assert_eq!(args.continues.as_deref(), Some(earlier.as_str()));
+    assert_eq!(args.compact_above_tokens, Some(150_000));
+    assert!(
+        oneagentgraph::cli::Cli::try_parse_from([
+            "oneagentgraph",
+            "run",
+            "./graph.yaml",
+            "--compact-above-tokens",
+            "150000",
+        ])
+        .is_err(),
+        "a threshold without --continues parsed"
+    );
+    assert!(fenced_block("").contains("[--continues RUN_ID [--compact-above-tokens N]]"));
 }
 
 /// `reset_on` is the one way a clock restarts, and the contract says the other
@@ -3507,6 +3645,8 @@ fn the_documented_cli_names_every_command_the_binary_accepts() {
         "--set",
         "--event-filter",
         "--follow-events",
+        "--continues",
+        "--compact-above-tokens",
         "--output",
         "--detach",
         "--kill",

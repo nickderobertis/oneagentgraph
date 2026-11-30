@@ -51,8 +51,11 @@ msrv-version := `sed -n 's/^rust-version *= *"\([^"]*\)".*/\1/p' Cargo.toml`
 # config through this CLI, so below it a judge config carrying the key is refused
 # at turn time even though the linked core accepts it —
 # `tests/e2e/judge_only.rs` drives exactly that judge. The e2e suite reads this
-# number (`tests/e2e/support.rs`) and drives only a CLI at it.
-oneharness-version := "0.31.0"
+# number (`tests/e2e/support.rs`) and drives only a CLI at it. 0.32.6 is the CLI
+# that carries `oneharness session context`, which a continuing run reads an
+# earlier conversation's size through (`src/continuation.rs`); it links core
+# 0.35.4, whose config still accepts every key 0.34.0 does.
+oneharness-version := "0.32.6"
 
 # The pruner `pool-maintenance` runs, which onevcs runs in this repository's idle
 # warm-pool slots (`onevcs.toml`). `just bootstrap` installs exactly this release

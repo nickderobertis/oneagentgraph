@@ -584,6 +584,14 @@ pub fn run(launch: &JudgeLaunch, emitter: &Emitter, bounds: Bounds, scratch: &Pa
         None => (None, None),
     };
 
+    // How the agent side starts, decided before the plan is read — a continued
+    // conversation is named in the config the plan comes from — and before the
+    // provisional address below, which names the session the decision chose.
+    let agent_session = match launch.continuation.as_ref() {
+        Some(continuation) => continue_or_start_fresh(continuation, launch, emitter, &group),
+        None => onejudge::agent_session_name(&launch.session),
+    };
+
     let plan = match plan(launch) {
         Ok(plan) => {
             let plan = plan.with_spawn_hook(Arc::new(MemberSpawn {
@@ -614,7 +622,7 @@ pub fn run(launch: &JudgeLaunch, emitter: &Emitter, bounds: Bounds, scratch: &Pa
     // [`finish`], which is also where an ask that was refused becomes the reason
     // `interrupt` reports.
     let address = crate::control::Address {
-        session: agent_session(&launch.session),
+        session: agent_session,
         session_dir: None,
         cwd: launch.worktree.clone(),
     };
@@ -622,7 +630,7 @@ pub fn run(launch: &JudgeLaunch, emitter: &Emitter, bounds: Bounds, scratch: &Pa
     // `crate::invoke::ASK_FOR_CONTROL` — so its address is written down beside
     // the agent's, on the session onejudge threads that side's turns under.
     let supervisor = crate::control::Address {
-        session: supervisor_session(&launch.session),
+        session: onejudge::supervisor_session_name(&launch.session),
         session_dir: None,
         cwd: launch.worktree.clone(),
     };
@@ -1743,31 +1751,56 @@ fn cancellation_requested(scratch: &Path) -> bool {
             .exists()
 }
 
-/// The handle the **agent** side's turns are threaded under.
+/// Decide how a continuing run's member starts its agent side, publish it, and
+/// answer the session that side's turns are threaded under.
 ///
-/// A member names one session and onejudge's engine gives each party its own
-/// under it — `<base>-skill` for the side that does the work and `<base>-user`
-/// for the one that supervises it, "always", per `onejudge::cli::Settings`. Each
-/// side opens a controllable turn under its own, so each handle addresses one —
-/// this is the agent's, and [`supervisor_session`] is the judge's.
-///
-/// This is the single place that derivation is written down here, and it is a
-/// *provisional* answer with a gate under it: the report replaces the whole
-/// address at [`record_control`] with the handle oneharness actually bound, and
-/// `tests/e2e/interrupt.rs` asserts the two name the same session — so a rename
-/// upstream fails a journey rather than silently addressing nothing.
-fn agent_session(member_session: &str) -> String {
-    format!("{member_session}-skill")
-}
-
-/// The handle onejudge threads a member's **supervisor** turns under: the
-/// `<base>-user` its engine derives beside `<base>-skill`.
-///
-/// Provisional on [`agent_session`]'s terms, and replaced the same way: the
-/// report's `supervisor_control` names the handle oneharness actually bound, and
-/// [`record_control`] writes that one.
-fn supervisor_session(member_session: &str) -> String {
-    format!("{member_session}-user")
+/// A continued member names the recorded session in its onejudge config as
+/// `agent_session:`; a member that starts fresh runs exactly as one with nothing
+/// to continue does, under [`onejudge::agent_session_name`]. Naming it is the
+/// last thing that could fail, so a config that cannot be rewritten is a fresh
+/// start too, and the published event says so rather than claiming a
+/// continuation the turn will not make.
+fn continue_or_start_fresh(
+    continuation: &crate::continuation::Continuation,
+    launch: &JudgeLaunch,
+    emitter: &Emitter,
+    group: &crate::scratch::Group,
+) -> String {
+    let mut decision = crate::continuation::decide(
+        continuation,
+        crate::continuation::Member {
+            worktree: &launch.worktree,
+            agent_config: &launch.agent_config,
+        },
+        group,
+    );
+    // llmlint: ignore-block[changed_behavior_has_e2e] the `Err` arm is the
+    // member's own effective config, which this run wrote into its scratch
+    // moments ago, becoming unreadable or unwritable — a host failure no graph
+    // or request asks for, and no seam this crate sanctions fakes. What it
+    // decides is the safe direction, a fresh start that says why; the reachable
+    // half, a continued member whose config names the session, is
+    // `tests/e2e/continues.rs`.
+    if let Some(session) = decision.session.take() {
+        match crate::continuation::name_agent_session(&launch.config, &session) {
+            Ok(()) => decision.session = Some(session),
+            Err(why) => {
+                decision.event.status = crate::event::FRESH.to_string();
+                decision.event.context_tokens_after = None;
+                decision.event.reason = Some(format!(
+                    "the earlier conversation could not be named in this member's config: {why}"
+                ));
+            }
+        }
+    }
+    // llmlint: ignore-end[changed_behavior_has_e2e]
+    emitter.emit(
+        EventKind::ConversationContinued,
+        as_payload(&decision.event),
+    );
+    decision
+        .session
+        .unwrap_or_else(|| onejudge::agent_session_name(&launch.session))
 }
 
 /// Replace this member's provisional control record with what its report says.
@@ -2091,6 +2124,7 @@ mod tests {
             session: "run-1-worker".to_string(),
             pace: None,
             judge_only: None,
+            continuation: None,
         };
         (dir, launch)
     }

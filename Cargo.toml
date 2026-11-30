@@ -488,7 +488,14 @@ test-doubles = []
 # spawned `oneharness` CLI below 0.30.0 — which is why the `justfile` pin moved
 # with it. Nothing this crate calls changed from 0.23.1. `tests/e2e/judge_only.rs`
 # judges through a config carrying the key.
-onejudge = { version = "0.23.5", features = ["cli"] }
+# **0.24.0 is the twenty-second raise, and a compile floor**: it publishes
+# `onejudge::agent_session_name` and `onejudge::supervisor_session_name`, which
+# `src/judge.rs` takes both sides' session names from rather than keeping a copy
+# of the rule, and the `agent_session:` config key a continuing run names an
+# earlier run's agent conversation with (`src/continuation.rs`). Its
+# `oneharness-core` requirement is still `^0.34.0`, so the core below stays where
+# it is and the graph links one. `tests/e2e/continues.rs` drives the key.
+onejudge = { version = "0.24.0", features = ["cli"] }
 # llmlint: ignore-end[changed_behavior_has_e2e]
 # The typed message bus, linked rather than restated — the *generic* core alone.
 # The envelope's shape, the filter grammar, the payload bounds and redaction, the
