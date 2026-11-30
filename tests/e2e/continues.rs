@@ -12,15 +12,18 @@
 //!
 //! The run's `oneharness_bin` is a shell wrapper that logs every verb and hands
 //! it to the real binary — so "no `session context` was called" is read off what
-//! the run actually ran — and, for the two journeys about a failing read,
-//! answers `session context` itself.
+//! the run actually ran — and, where a journey is about an answer the real
+//! binary cannot be made to give on demand (a failure, a signal, a report
+//! missing a field it may omit, a compaction that never ends), gives that
+//! answer to `session context` or `compact` itself, as the `WRAPPER` docs list.
 
 // llmlint: ignore-file[e2e_not_mocked] the same declaration its sibling journey
 // files carry, and for the same reason — see tests/e2e/support.rs: the paid
 // harness process is the one sanctioned double, replaced at oneharness's own
 // `ONEHARNESS_BIN_<ID>` seam. The `oneharness_bin` wrapper is no second seam: it
 // is the binary a caller names, and it executes the real `oneharness` for every
-// verb but the one `session context` failure each of two journeys is about.
+// verb except the answer a journey is about, which the real binary cannot be
+// made to give on demand.
 
 // llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] this crate has
 // exactly one e2e target, and every journey file is a module of it, by the
