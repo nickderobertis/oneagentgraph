@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::support::{
-    fake_harness, graph_with, make_executable, oneharness_bin, until, Run, Workspace,
+    fake_harness, graph_with, make_executable, oneharness_bin, session_store, until, Run, Workspace,
 };
 
 /// The context size the stand-in records when a journey names none — its
@@ -1262,33 +1262,21 @@ fn a_recorded_session_store_is_where_both_verbs_read_the_conversation() {
     let journey = Journey::new(&["alpha"]);
     let earlier = journey.first(&[("FAKE_HARNESS_CONTEXT_TOKENS", "5000")]);
     let session = earlier_session(&journey, &earlier, "alpha");
+    let recorded = journey.control(&earlier.id, "alpha")["turn"]["address"]["session_dir"]
+        .as_str()
+        .expect("the first run's report named its session store")
+        .to_string();
 
-    // Move oneharness's store out of its default place, and record the move
-    // as onejudge would have reported a configured store: the earlier
-    // conversation is now found only through the recorded `session_dir`.
-    let default = journey
-        .workspace
-        .session_store()
-        .join("oneharness")
-        .join("sessions");
-    let moved = journey.workspace.at("moved-sessions");
-    std::fs::rename(&default, &moved).expect("move the session store");
-    let control = journey
-        .workspace
-        .state()
-        .join(&earlier.id)
-        .join("members")
-        .join("alpha")
-        .join("control.json");
-    let mut record = journey.control(&earlier.id, "alpha");
-    record["turn"]["address"]["session_dir"] = Value::String(moved.display().to_string());
-    std::fs::write(&control, record.to_string()).expect("rewrite the control record");
-
+    // The second run's environment resolves oneharness's default store
+    // somewhere else, so the earlier conversation is found only through the
+    // store the first run recorded.
+    let elsewhere = session_store();
+    let elsewhere_path = elsewhere.path().display().to_string();
     let run = journey.second(
         &earlier,
         &journey.dir_a(),
         &["--compact-above-tokens", "4000"],
-        &[],
+        &[("XDG_STATE_HOME", &elsewhere_path)],
     );
 
     let payload = continued(&run, "alpha");
@@ -1299,7 +1287,7 @@ fn a_recorded_session_store_is_where_both_verbs_read_the_conversation() {
     for read in &reads {
         assert!(
             read.contains(&format!("--session {session} "))
-                && read.contains(&format!("--session-dir {} ", moved.display())),
+                && read.contains(&format!("--session-dir {recorded} ")),
             "{read:?} does not read the recorded store"
         );
     }
