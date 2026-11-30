@@ -57,18 +57,26 @@ const REFUSED_LINE: &str = "the stand-in session store is unreadable";
 /// `$CONTINUES_COMPACT` says the same of it, with [`CRASHED_LINE`] and exit 4 —
 /// or, for `hang`, writes its pid to `$CONTINUES_COMPACT_MARKER` and becomes a
 /// compaction that never ends, still carrying the stamp it was started with.
+/// Either verb answers with `$CONTINUES_ANSWER` on its standard output and
+/// exits `$CONTINUES_ANSWER_EXIT` (`answer`), or exits 5 saying nothing
+/// (`silent`); a `session context` may also be killed by a signal (`killed`).
 const WRAPPER: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$CONTINUES_VERB_LOG"
 if [ "$1 $2" = "session context" ]; then
   case "$CONTINUES_SESSION_CONTEXT" in
     fail) echo "the stand-in session store is unreadable" >&2; exit 3 ;;
     garbage) echo "this is not a session context"; exit 0 ;;
+    answer) printf '%s\n' "$CONTINUES_ANSWER"; exit "${CONTINUES_ANSWER_EXIT:-0}" ;;
+    silent) exit 5 ;;
+    killed) kill -KILL $$ ;;
   esac
 fi
 if [ "$1" = "compact" ]; then
   case "$CONTINUES_COMPACT" in
     fail) echo "the stand-in compaction crashed" >&2; exit 4 ;;
     garbage) echo "this is not a compaction report"; exit 0 ;;
+    answer) printf '%s\n' "$CONTINUES_ANSWER"; exit "${CONTINUES_ANSWER_EXIT:-0}" ;;
+    silent) exit 5 ;;
     hang) echo $$ > "$CONTINUES_COMPACT_MARKER"; exec sleep 600 ;;
   esac
 fi
@@ -1048,4 +1056,252 @@ fn find(root: &Path, name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// A `session context` answer for `session`, as oneharness spells one, with
+/// `status`, `context_tokens` and `reason` as a journey gives them.
+fn context_answer(session: &str, status: &str, tokens: Value, reason: Value) -> String {
+    serde_json::json!({
+        "schema_version": "0.1",
+        "session": session,
+        "harness": "claude-code",
+        "token": null,
+        "status": status,
+        "context_tokens": tokens,
+        "reason": reason,
+    })
+    .to_string()
+}
+
+/// A `compact` report for `session`, as oneharness spells one.
+fn compact_answer(session: &str, status: &str, after: Value, error: Option<&str>) -> String {
+    let mut report = serde_json::json!({
+        "schema_version": "0.1",
+        "status": status,
+        "session": session,
+        "harness": "claude-code",
+        "context_tokens_before": 5000,
+        "context_tokens_after": after,
+        "usage": {},
+    });
+    if let Some(error) = error {
+        report["error"] = Value::String(error.to_string());
+    }
+    report.to_string()
+}
+
+/// The session `member`'s namesake recorded in `earlier`.
+fn earlier_session(journey: &Journey, earlier: &Earlier, member: &str) -> String {
+    journey.control(&earlier.id, member)["turn"]["address"]["session"]
+        .as_str()
+        .expect("a recorded session")
+        .to_string()
+}
+
+#[test]
+fn answers_that_name_no_reason_say_so_in_the_reason() {
+    let journey = Journey::new(&["alpha"]);
+    let earlier = journey.first(&[]);
+    let session = earlier_session(&journey, &earlier, "alpha");
+    let token = journey.earlier_token(&earlier, "alpha");
+
+    // A conversation oneharness says cannot be resumed, without saying why.
+    let from = journey.again(&earlier);
+    let answer = context_answer(&session, "not-resumable", Value::Null, Value::Null);
+    let run = journey.second(
+        &from,
+        &journey.dir_a(),
+        &[],
+        &[
+            ("CONTINUES_SESSION_CONTEXT", "answer"),
+            ("CONTINUES_ANSWER", &answer),
+        ],
+    );
+    let payload = continued(&run, "alpha");
+    assert_eq!(payload["status"], "fresh", "{payload}");
+    assert!(reason(&payload).contains("cannot be resumed"), "{payload}");
+    started_fresh(&journey, &from, &run, "alpha");
+
+    // A size oneharness could not read, again without saying why: continued,
+    // never compacted, and the reason says no reason was named.
+    let from = journey.again(&earlier);
+    let answer = context_answer(&session, "resumable", Value::Null, Value::Null);
+    let run = journey.second(
+        &from,
+        &journey.dir_a(),
+        &["--compact-above-tokens", "10"],
+        &[
+            ("CONTINUES_SESSION_CONTEXT", "answer"),
+            ("CONTINUES_ANSWER", &answer),
+        ],
+    );
+    let payload = continued(&run, "alpha");
+    assert_eq!(payload["status"], "continued", "{payload}");
+    assert!(
+        reason(&payload).contains("context size could not be read")
+            && reason(&payload).contains("oneharness named no reason"),
+        "{payload}"
+    );
+    assert!(
+        journey
+            .reads_since(&from)
+            .iter()
+            .all(|read| !read.starts_with("compact")),
+        "{:?}",
+        journey.verbs()
+    );
+    assert_eq!(
+        journey.since(&from, "alpha", "agent")[0]["resumed"],
+        token.as_str()
+    );
+}
+
+#[test]
+fn a_completed_compaction_with_no_after_count_continues_without_one() {
+    let journey = Journey::new(&["alpha"]);
+    let earlier = journey.first(&[("FAKE_HARNESS_CONTEXT_TOKENS", "5000")]);
+    let session = earlier_session(&journey, &earlier, "alpha");
+    let token = journey.earlier_token(&earlier, "alpha");
+
+    let answer = compact_answer(&session, "completed", Value::Null, None);
+    let run = journey.second(
+        &earlier,
+        &journey.dir_a(),
+        &["--compact-above-tokens", "4000"],
+        &[
+            ("FAKE_HARNESS_CONTEXT_TOKENS", "5000"),
+            ("CONTINUES_COMPACT", "answer"),
+            ("CONTINUES_ANSWER", &answer),
+        ],
+    );
+
+    let payload = continued(&run, "alpha");
+    assert_eq!(payload["status"], "compacted", "{payload}");
+    assert_eq!(payload["context_tokens"], 5000);
+    assert_eq!(payload.get("context_tokens_after"), None, "{payload}");
+    assert_eq!(
+        journey.since(&earlier, "alpha", "agent")[0]["resumed"],
+        token.as_str()
+    );
+    completed(&run, "alpha");
+}
+
+#[test]
+fn a_failed_compaction_naming_no_error_quotes_its_exit_and_stderr() {
+    let journey = Journey::new(&["alpha"]);
+    let earlier = journey.first(&[("FAKE_HARNESS_CONTEXT_TOKENS", "5000")]);
+    let session = earlier_session(&journey, &earlier, "alpha");
+
+    // A report saying `failed` with no `error`, on an exit of 1 and an empty
+    // standard error: both fall back to saying what there was.
+    let from = journey.again(&earlier);
+    let answer = compact_answer(&session, "failed", Value::Null, None);
+    let run = journey.second(
+        &from,
+        &journey.dir_a(),
+        &["--compact-above-tokens", "4000"],
+        &[
+            ("CONTINUES_COMPACT", "answer"),
+            ("CONTINUES_ANSWER", &answer),
+            ("CONTINUES_ANSWER_EXIT", "1"),
+        ],
+    );
+    let payload = continued(&run, "alpha");
+    assert_eq!(payload["status"], "fresh", "{payload}");
+    for part in [
+        "compacting the earlier conversation failed",
+        "reported it failed",
+        "exited 1",
+        "its standard error was empty",
+    ] {
+        assert!(reason(&payload).contains(part), "{part:?} not in {payload}");
+    }
+    started_fresh(&journey, &from, &run, "alpha");
+
+    // No report at all, and nothing on standard error either.
+    let from = journey.again(&earlier);
+    let run = journey.second(
+        &from,
+        &journey.dir_a(),
+        &["--compact-above-tokens", "4000"],
+        &[("CONTINUES_COMPACT", "silent")],
+    );
+    let payload = continued(&run, "alpha");
+    assert_eq!(payload["status"], "fresh", "{payload}");
+    assert!(
+        reason(&payload).contains("exited 5")
+            && reason(&payload).contains("its standard error was empty"),
+        "{payload}"
+    );
+    started_fresh(&journey, &from, &run, "alpha");
+}
+
+#[test]
+fn a_session_context_killed_by_a_signal_says_it_ended_without_an_exit_code() {
+    let journey = Journey::new(&["alpha"]);
+    let earlier = journey.first(&[]);
+
+    let run = journey.second(
+        &earlier,
+        &journey.dir_a(),
+        &[],
+        &[("CONTINUES_SESSION_CONTEXT", "killed")],
+    );
+
+    let payload = continued(&run, "alpha");
+    assert_eq!(payload["status"], "fresh", "{payload}");
+    assert!(
+        reason(&payload).contains("ended without an exit code"),
+        "{payload}"
+    );
+    started_fresh(&journey, &earlier, &run, "alpha");
+}
+
+#[test]
+fn a_recorded_session_store_is_where_both_verbs_read_the_conversation() {
+    let journey = Journey::new(&["alpha"]);
+    let earlier = journey.first(&[("FAKE_HARNESS_CONTEXT_TOKENS", "5000")]);
+    let session = earlier_session(&journey, &earlier, "alpha");
+
+    // Move oneharness's store out of its default place, and record the move
+    // as onejudge would have reported a configured store: the earlier
+    // conversation is now found only through the recorded `session_dir`.
+    let default = journey
+        .workspace
+        .session_store()
+        .join("oneharness")
+        .join("sessions");
+    let moved = journey.workspace.at("moved-sessions");
+    std::fs::rename(&default, &moved).expect("move the session store");
+    let control = journey
+        .workspace
+        .state()
+        .join(&earlier.id)
+        .join("members")
+        .join("alpha")
+        .join("control.json");
+    let mut record = journey.control(&earlier.id, "alpha");
+    record["turn"]["address"]["session_dir"] = Value::String(moved.display().to_string());
+    std::fs::write(&control, record.to_string()).expect("rewrite the control record");
+
+    let run = journey.second(
+        &earlier,
+        &journey.dir_a(),
+        &["--compact-above-tokens", "4000"],
+        &[],
+    );
+
+    let payload = continued(&run, "alpha");
+    assert_eq!(payload["status"], "compacted", "{payload}");
+    assert_eq!(payload["context_tokens"], 5000);
+    let reads = journey.reads_since(&earlier);
+    assert_eq!(reads.len(), 2, "{reads:?}");
+    for read in &reads {
+        assert!(
+            read.contains(&format!("--session {session} "))
+                && read.contains(&format!("--session-dir {} ", moved.display())),
+            "{read:?} does not read the recorded store"
+        );
+    }
+    completed(&run, "alpha");
 }
