@@ -292,7 +292,9 @@ impl Decider<'_> {
         // complete exits 1 *with* the document saying why, and that reason is
         // better than the bare status.
         match serde_json::from_slice::<CompactOutcome>(&output.stdout) {
-            Ok(outcome) if outcome.status == COMPLETED && output.status.success() => {
+            Ok(outcome)
+                if outcome.status == CompactStatus::Completed && output.status.success() =>
+            {
                 Ok(outcome.context_tokens_after)
             }
             Ok(outcome) => Err(format!(
@@ -395,22 +397,49 @@ enum ContextStatus {
 
 /// The part of `oneharness compact --format json`'s report this reads —
 /// restated, and held to its producer, on [`SessionContext`]'s terms.
-///
-/// `status` stays the producer's word rather than an enum of its four: the one
-/// this decides on is [`COMPLETED`], which the journeys read off the pinned
-/// binary, and any other is quoted as oneharness spelled it — so no spelling
-/// here can drift from one nothing exercises.
 #[derive(Debug, Deserialize)]
 struct CompactOutcome {
-    status: String,
+    status: CompactStatus,
     #[serde(default)]
     context_tokens_after: Option<u64>,
     #[serde(default)]
     error: Option<String>,
 }
 
-/// The [`CompactOutcome::status`] of a compaction that completed.
-const COMPLETED: &str = "completed";
+/// How a compaction ended: the one outcome this decides on, or any other in
+/// oneharness's own word.
+///
+/// Not an enum of the producer's four: `completed` is the spelling the
+/// journeys read off the pinned binary, and every other status is quoted back
+/// as oneharness wrote it, so no spelling here can drift from one nothing
+/// exercises.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "String")]
+enum CompactStatus {
+    /// The compaction completed and the session names the compacted fork.
+    Completed,
+    /// Any other outcome, which leaves the session as it was.
+    Other(String),
+}
+
+impl From<String> for CompactStatus {
+    fn from(status: String) -> Self {
+        if status == "completed" {
+            Self::Completed
+        } else {
+            Self::Other(status)
+        }
+    }
+}
+
+impl std::fmt::Display for CompactStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Completed => f.write_str("completed"),
+            Self::Other(status) => f.write_str(status),
+        }
+    }
+}
 
 /// Name `session` as the agent side's `agent_session:` in the member's
 /// effective onejudge config, so onejudge threads its worker turns under it.
