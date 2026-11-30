@@ -17,18 +17,20 @@
 //! # Why the two verbs are processes
 //!
 //! `oneharness session context` and `oneharness compact` are run through the
-//! run's own `oneharness_bin` rather than called in-process. The core this crate
-//! links moves in lockstep with onejudge's (`Cargo.toml`) and predates
-//! `session_context`, and the conversation being read was threaded by that same
-//! CLI — both sides of a two-party member run in it (`src/judge.rs`'s spawn
+//! run's own `oneharness_bin` rather than called in-process, though the core
+//! this crate links carries both. The conversation being read was threaded by
+//! that CLI — both sides of a two-party member run in it (`src/judge.rs`'s spawn
 //! hook) — so the binary that wrote the session record and resolved its store is
-//! the one that reads it back. Each is spawned into the member's own process
+//! the one that reads it back, whichever core it links. Their answers are parsed
+//! as the linked core's own `SessionContext` and `CompactOutcome`, so no copy of
+//! either shape lives here. Each is spawned into the member's own process
 //! group, so a cancel reaps a compaction exactly as it reaps a turn.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use serde::Deserialize;
+use oneharness_core::domain::compact::{CompactOutcome, CompactStatus};
+use oneharness_core::domain::context::{ContextStatus, SessionContext};
 
 use crate::event::{ConversationContinued, COMPACTED, CONTINUED, FRESH};
 use crate::run::{MemberName, RunId, MEMBERS_DIR};
@@ -303,7 +305,7 @@ impl Decider<'_> {
             }
             Ok(outcome) => Err(format!(
                 "oneharness reported it {} ({})",
-                outcome.status,
+                outcome.status.as_str(),
                 outcome.error.unwrap_or_else(|| format!(
                     "{}; {}",
                     exit_status(&output),
@@ -364,74 +366,6 @@ fn stderr(output: &Output) -> String {
     match String::from_utf8_lossy(&output.stderr).trim() {
         "" => "its standard error was empty".to_string(),
         said => said.to_string(),
-    }
-}
-
-/// The part of `oneharness session context --format json`'s answer this reads.
-///
-/// oneharness's `SessionContext` (core 0.35), restated because the core this
-/// crate links predates it — see the module docs. It is held to the producer by
-/// the journeys in `tests/e2e/continues.rs`, which parse the answer of the
-/// `oneharness` binary the justfile pins, both statuses included.
-#[derive(Debug, Deserialize)]
-struct SessionContext {
-    status: ContextStatus,
-    #[serde(default)]
-    context_tokens: Option<u64>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum ContextStatus {
-    Resumable,
-    NotResumable,
-}
-
-/// The part of `oneharness compact --format json`'s report this reads —
-/// restated, and held to its producer, on [`SessionContext`]'s terms.
-#[derive(Debug, Deserialize)]
-struct CompactOutcome {
-    status: CompactStatus,
-    #[serde(default)]
-    context_tokens_after: Option<u64>,
-    #[serde(default)]
-    error: Option<String>,
-}
-
-/// How a compaction ended: the one outcome this decides on, or any other in
-/// oneharness's own word.
-///
-/// Not an enum of the producer's four: `completed` is the spelling the
-/// journeys read off the pinned binary, and every other status is quoted back
-/// as oneharness wrote it, so no spelling here can drift from one nothing
-/// exercises.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "String")]
-enum CompactStatus {
-    /// The compaction completed and the session names the compacted fork.
-    Completed,
-    /// Any other outcome, which leaves the session as it was.
-    Other(String),
-}
-
-impl From<String> for CompactStatus {
-    fn from(status: String) -> Self {
-        if status == "completed" {
-            Self::Completed
-        } else {
-            Self::Other(status)
-        }
-    }
-}
-
-impl std::fmt::Display for CompactStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Completed => f.write_str("completed"),
-            Self::Other(status) => f.write_str(status),
-        }
     }
 }
 
