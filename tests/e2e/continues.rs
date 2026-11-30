@@ -32,7 +32,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::support::{fake_harness, graph_with, make_executable, oneharness_bin, Run, Workspace};
+use crate::support::{
+    fake_harness, graph_with, make_executable, oneharness_bin, until, Run, Workspace,
+};
 
 /// The context size the stand-in records when a journey names none — its
 /// `DEFAULT_CONTEXT_TOKENS`.
@@ -392,6 +394,30 @@ fn a_second_run_continues_each_workers_own_conversation_and_starts_each_supervis
         );
         completed(&run, member);
     }
+    // `--output text` and `render` say the same, a line per member.
+    let stored = journey
+        .workspace
+        .state()
+        .join(run_id(&run))
+        .join(oneagentgraph::run::EVENTS_FILE);
+    let rendered = journey
+        .workspace
+        .run(&["render", &stored.display().to_string()]);
+    rendered.expect_code(0);
+    for member in ["alpha", "beta"] {
+        let expected = format!(
+            " {member} conversation-continued continued from {} ({DEFAULT_CONTEXT_TOKENS} tokens)",
+            earlier.id
+        );
+        assert!(
+            rendered
+                .stdout
+                .lines()
+                .any(|line| line.ends_with(&expected)),
+            "no {expected:?} in:\n{}",
+            rendered.stdout
+        );
+    }
     // Each read is of the worker's own recorded session, in directory A.
     let reads = journey.reads_since(&earlier);
     assert_eq!(reads.len(), 2, "{reads:?}");
@@ -593,6 +619,49 @@ fn a_compaction_that_crashes_or_answers_no_report_starts_the_worker_fresh() {
 }
 
 #[test]
+fn a_detached_run_is_handed_the_continuation_and_its_threshold() {
+    let journey = Journey::new(&["alpha"]);
+    let earlier = journey.first(&[("FAKE_HARNESS_CONTEXT_TOKENS", "5000")]);
+    let token = journey.earlier_token(&earlier, "alpha");
+
+    let detached = journey.run(
+        &journey.dir_a(),
+        &[
+            "--continues",
+            &earlier.id,
+            "--compact-above-tokens",
+            "4000",
+            "--detach",
+        ],
+        &[],
+    );
+    detached.expect_code(0);
+    let started: Value =
+        serde_json::from_str(detached.stdout.trim()).expect("--detach prints one JSON object");
+    let path = started["events_path"].as_str().expect("a path").to_string();
+    until("the detached run to settle", || {
+        std::fs::read_to_string(&path).is_ok_and(|stream| stream.contains("\"graph-settled\""))
+    });
+    let stream = Run {
+        code: 0,
+        stdout: std::fs::read_to_string(&path).expect("the detached stream"),
+        stderr: String::new(),
+    };
+
+    let payload = continued(&stream, "alpha");
+    assert_eq!(payload["status"], "compacted", "{payload}");
+    assert_eq!(payload["from_run"], earlier.id.as_str());
+    let since = &journey.conversations()[earlier.conversations..];
+    assert!(
+        since
+            .iter()
+            .any(|line| line["side"] == "compact" && line["resumed"] == token.as_str()),
+        "the detached run did not compact the earlier conversation: {since:?}"
+    );
+    completed(&stream, "alpha");
+}
+
+#[test]
 fn an_oneharness_bin_that_cannot_start_says_so_before_the_member_dies() {
     let journey = Journey::new(&["alpha"]);
     let earlier = journey.first(&[]);
@@ -677,29 +746,25 @@ fn an_earlier_member_with_no_control_record_starts_the_worker_fresh() {
 #[test]
 fn an_earlier_member_whose_control_was_unavailable_starts_the_worker_fresh() {
     let journey = Journey::new(&["alpha"]);
-    let earlier = journey.first(&[]);
-    // The stand-in is claude-code, which always offers a lever, so the record a
-    // harness without one leaves is written here — through the crate's own
-    // writer, in the shape a run writes it.
-    oneagentgraph::control::write(
-        &journey
-            .workspace
-            .state()
-            .join(&earlier.id)
-            .join("members/alpha"),
-        &oneagentgraph::control::Turn::Unavailable {
-            reason: "this harness has no turn-control lever".to_string(),
-        },
-    );
+    // The first run's oneharness state is too deep for any control socket to
+    // bind under, so its worker runs uncontrolled and its record says why —
+    // the state a harness with no lever leaves, reached through a real run.
+    let deep = journey
+        .workspace
+        .path()
+        .join("a-state-root-nested-so-deep-that-no-unix-socket-address-under-it-fits")
+        .join("the-platform-limit-on-any-host-this-suite-runs-on");
+    let earlier = journey.first(&[("XDG_STATE_HOME", &deep.display().to_string())]);
+    let recorded = journey.control(&earlier.id, "alpha");
+    assert_eq!(recorded["turn"]["state"], "unavailable", "{recorded}");
+    let why = recorded["turn"]["reason"]
+        .as_str()
+        .expect("an unavailable turn says why")
+        .to_string();
 
     let run = journey.second(&earlier, &journey.dir_a(), &[], &[]);
 
-    assert_fresh_without_reading(
-        &journey,
-        &earlier,
-        &run,
-        &["unavailable", "this harness has no turn-control lever"],
-    );
+    assert_fresh_without_reading(&journey, &earlier, &run, &["unavailable", &why]);
 }
 
 #[test]

@@ -31,15 +31,15 @@ use std::process::{Command, Output, Stdio};
 use serde::Deserialize;
 
 use crate::event::{ConversationContinued, COMPACTED, CONTINUED, FRESH};
-use crate::run::{RunId, MEMBERS_DIR};
+use crate::run::{MemberName, RunId, MEMBERS_DIR};
 
 /// What one two-party member of a continuing run continues from, attached to
 /// its launch by [`crate::run`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Continuation {
     /// The member this is for, which is also its namesake's name in the
-    /// earlier run.
-    pub member: String,
+    /// earlier run — and a path component of that run's member scratch.
+    pub member: MemberName,
     /// The earlier run, as the request named it.
     pub from_run: RunId,
     /// The run state directory both runs live under.
@@ -52,16 +52,6 @@ pub struct Continuation {
     pub oneharness_bin: String,
 }
 
-/// How the member's agent side starts, decided by [`decide`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Decision {
-    /// What the member publishes about it.
-    pub event: ConversationContinued,
-    /// The recorded session the agent side continues, for a member that
-    /// continues one; `None` starts it fresh.
-    pub session: Option<String>,
-}
-
 /// Where a member works this run, and the oneharness config its agent side
 /// runs under.
 #[derive(Debug, Clone, Copy)]
@@ -72,91 +62,109 @@ pub struct Member<'a> {
     pub agent_config: &'a Path,
 }
 
-/// Decide how `member`'s agent side starts, spawning any `oneharness` call
-/// into `group`.
-///
-/// Never an error: every way the earlier conversation cannot be read or
-/// compacted is a [`FRESH`] start carrying the reason, because a member working
-/// in a new conversation is a member that still does its job.
-#[must_use]
-pub fn decide(
-    continuation: &Continuation,
-    member: Member<'_>,
-    group: &crate::scratch::Group,
-) -> Decision {
-    let outcome = Decider {
-        continuation,
-        member,
-        group,
-    }
-    .outcome();
-    let mut event = ConversationContinued {
-        member: continuation.member.clone(),
-        from_run: continuation.from_run.clone(),
-        status: FRESH.to_string(),
-        reason: None,
-        context_tokens: None,
-        context_tokens_after: None,
-        truncated: false,
-    };
-    let session = match outcome {
-        Outcome::Fresh {
-            reason,
-            context_tokens,
-        } => {
-            event.reason = Some(reason);
-            event.context_tokens = context_tokens;
-            None
-        }
-        Outcome::Continued {
-            session,
-            context_tokens,
-            reason,
-        } => {
-            event.status = CONTINUED.to_string();
-            event.context_tokens = context_tokens;
-            event.reason = reason;
-            Some(session)
-        }
-        Outcome::Compacted {
-            session,
-            context_tokens,
-            context_tokens_after,
-        } => {
-            event.status = COMPACTED.to_string();
-            event.context_tokens = Some(context_tokens);
-            event.context_tokens_after = context_tokens_after;
-            Some(session)
-        }
-    };
-    Decision { event, session }
-}
-
-/// One decision's three outcomes, each carrying exactly what it reports.
-enum Outcome {
+/// How a member's agent side starts — each outcome carrying exactly what it
+/// reports, so the session continued and the status published cannot disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// A new conversation, as a run with nothing to continue starts.
     Fresh {
+        /// Why the earlier conversation is not continued.
         reason: String,
+        /// The earlier conversation's size, when one was read.
         context_tokens: Option<u64>,
     },
+    /// The earlier conversation, as it was.
     Continued {
+        /// The recorded session the agent side's turns are threaded under.
         session: String,
+        /// Its size, when oneharness could read it.
         context_tokens: Option<u64>,
+        /// What is not known about it, when something is not.
         reason: Option<String>,
     },
+    /// The earlier conversation, compacted first.
     Compacted {
+        /// The recorded session, rebound to the compacted conversation.
         session: String,
+        /// Its size before the compaction.
         context_tokens: u64,
+        /// Its size after, when the harness reported one.
         context_tokens_after: Option<u64>,
     },
 }
 
 impl Outcome {
-    fn fresh(reason: String) -> Self {
+    /// A fresh start for `reason`, having read no size.
+    #[must_use]
+    pub fn fresh(reason: String) -> Self {
         Self::Fresh {
             reason,
             context_tokens: None,
         }
     }
+
+    /// The recorded session this outcome continues, if it continues one.
+    #[must_use]
+    pub fn session(&self) -> Option<&str> {
+        match self {
+            Self::Fresh { .. } => None,
+            Self::Continued { session, .. } | Self::Compacted { session, .. } => Some(session),
+        }
+    }
+
+    /// The earlier conversation's size before anything was done to it, when
+    /// one was read.
+    #[must_use]
+    pub fn context_tokens(&self) -> Option<u64> {
+        match self {
+            Self::Fresh { context_tokens, .. } | Self::Continued { context_tokens, .. } => {
+                *context_tokens
+            }
+            Self::Compacted { context_tokens, .. } => Some(*context_tokens),
+        }
+    }
+
+    /// What `continuation`'s member publishes about this outcome.
+    #[must_use]
+    pub fn event(&self, continuation: &Continuation) -> ConversationContinued {
+        let (status, reason, context_tokens_after) = match self {
+            Self::Fresh { reason, .. } => (FRESH, Some(reason.clone()), None),
+            Self::Continued { reason, .. } => (CONTINUED, reason.clone(), None),
+            Self::Compacted {
+                context_tokens_after,
+                ..
+            } => (COMPACTED, None, *context_tokens_after),
+        };
+        ConversationContinued {
+            member: continuation.member.to_string(),
+            from_run: continuation.from_run.clone(),
+            status: status.to_string(),
+            reason,
+            context_tokens: self.context_tokens(),
+            context_tokens_after,
+            truncated: false,
+        }
+    }
+}
+
+/// Decide how `member`'s agent side starts, spawning any `oneharness` call
+/// into `group`.
+///
+/// Never an error: every way the earlier conversation cannot be read or
+/// compacted is a [`Outcome::Fresh`] start carrying the reason, because a
+/// member working in a new conversation is a member that still does its job.
+#[must_use]
+pub fn decide(
+    continuation: &Continuation,
+    member: Member<'_>,
+    group: &crate::scratch::Group,
+) -> Outcome {
+    Decider {
+        continuation,
+        member,
+        group,
+    }
+    .outcome()
 }
 
 /// Everything one decision reads, so each step is a method rather than a
@@ -223,10 +231,14 @@ impl Decider<'_> {
     /// or why there is none to continue.
     fn earlier_address(&self) -> Result<crate::control::Address, String> {
         let run = &self.continuation.from_run;
-        let name = &self.continuation.member;
+        let name = self.continuation.member.as_str();
         let record = crate::history::show(&self.continuation.state_dir, run.as_str())
             .map_err(|err| format!("the earlier run has no readable record: {err}"))?;
-        if !record.declared_members.contains(name) {
+        if !record
+            .declared_members
+            .iter()
+            .any(|declared| declared == name)
+        {
             return Err(format!("run {run} has no member named {name}"));
         }
         let scratch = self

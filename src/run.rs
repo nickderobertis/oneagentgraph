@@ -1386,7 +1386,7 @@ fn run_announcing(
             (&request.continues, &mut invocation.launch, judging)
         {
             launch.continuation = Some(crate::continuation::Continuation {
-                member: name.clone(),
+                member: MemberName::parse(name)?,
                 from_run: continues.run.clone(),
                 state_dir: request.state_dir.clone(),
                 compact_above_tokens: continues.compact_above_tokens,

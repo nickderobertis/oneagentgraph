@@ -1766,7 +1766,7 @@ fn continue_or_start_fresh(
     emitter: &Emitter,
     group: &crate::scratch::Group,
 ) -> String {
-    let mut decision = crate::continuation::decide(
+    let mut outcome = crate::continuation::decide(
         continuation,
         crate::continuation::Member {
             worktree: &launch.worktree,
@@ -1781,26 +1781,25 @@ fn continue_or_start_fresh(
     // decides is the safe direction, a fresh start that says why; the reachable
     // half, a continued member whose config names the session, is
     // `tests/e2e/continues.rs`.
-    if let Some(session) = decision.session.take() {
-        match crate::continuation::name_agent_session(&launch.config, &session) {
-            Ok(()) => decision.session = Some(session),
-            Err(why) => {
-                decision.event.status = crate::event::FRESH.to_string();
-                decision.event.context_tokens_after = None;
-                decision.event.reason = Some(format!(
+    if let Some(session) = outcome.session() {
+        if let Err(why) = crate::continuation::name_agent_session(&launch.config, session) {
+            outcome = crate::continuation::Outcome::Fresh {
+                reason: format!(
                     "the earlier conversation could not be named in this member's config: {why}"
-                ));
-            }
+                ),
+                context_tokens: outcome.context_tokens(),
+            };
         }
     }
     // llmlint: ignore-end[changed_behavior_has_e2e]
     emitter.emit(
         EventKind::ConversationContinued,
-        as_payload(&decision.event),
+        as_payload(&outcome.event(continuation)),
     );
-    decision
-        .session
-        .unwrap_or_else(|| onejudge::agent_session_name(&launch.session))
+    outcome.session().map_or_else(
+        || onejudge::agent_session_name(&launch.session),
+        str::to_string,
+    )
 }
 
 /// Replace this member's provisional control record with what its report says.
