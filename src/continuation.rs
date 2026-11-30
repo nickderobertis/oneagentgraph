@@ -276,6 +276,16 @@ impl Decider<'_> {
     }
 
     /// `oneharness session context` over the earlier address.
+    ///
+    /// Its failure paths here and in [`Self::compact`] — a non-zero exit, a
+    /// signal, an empty stderr, an answer that does not parse or omits a field
+    /// the producer may leave out — are answers the real binary at the pinned
+    /// release gives only to a corrupted store or a crash, which a journey could
+    /// stage only by racing the binary mid-write: flaky, and costlier than the
+    /// regression. So `tests/e2e/continues.rs` drives each through the compiled
+    /// `oneagentgraph` with an `oneharness_bin` wrapper that gives that one answer
+    /// and hands every other verb to the real binary, and asserts the reason and
+    /// the fresh or continued start each yields.
     fn session_context(&self, address: &crate::control::Address) -> Result<SessionContext, String> {
         let output = self.oneharness(&["session", "context"], address)?;
         if !output.status.success() {
