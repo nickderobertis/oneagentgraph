@@ -488,7 +488,7 @@ test-doubles = []
 # spawned `oneharness` CLI below 0.30.0 — which is why the `justfile` pin moved
 # with it. Nothing this crate calls changed from 0.23.1. `tests/e2e/judge_only.rs`
 # judges through a config carrying the key.
-# **0.24.0 is the twenty-second raise, and a compile floor**: it publishes
+# **0.24.0 is a compile floor**: it publishes
 # `onejudge::agent_session_name` and `onejudge::supervisor_session_name`, which
 # `src/judge.rs` takes both sides' session names from rather than keeping a copy
 # of the rule, and the `agent_session:` config key a continuing run names an
