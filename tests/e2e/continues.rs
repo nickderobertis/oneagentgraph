@@ -880,6 +880,23 @@ fn a_second_run_in_another_directory_starts_the_worker_fresh() {
     );
 }
 
+/// oneharness keys a conversation by the spelling of the directory it ran in,
+/// so a link to directory A is another directory as far as the earlier
+/// conversation goes: nothing is read through it, and the reason names both.
+#[test]
+fn a_second_run_through_a_link_to_the_same_directory_starts_the_worker_fresh() {
+    let journey = Journey::new(&["alpha"]);
+    let earlier = journey.first(&[]);
+    let alias = journey.workspace.at("work-alias");
+    std::os::unix::fs::symlink(journey.dir_a(), &alias).expect("a link to directory A");
+
+    let run = journey.second(&earlier, &alias, &[], &[]);
+
+    let a = journey.dir_a().display().to_string();
+    let link = alias.display().to_string();
+    assert_fresh_without_reading(&journey, &earlier, &run, &[&a, &link]);
+}
+
 #[test]
 fn a_session_context_that_exits_non_zero_starts_the_worker_fresh() {
     let journey = Journey::new(&["alpha"]);

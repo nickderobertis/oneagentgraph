@@ -258,7 +258,11 @@ impl Decider<'_> {
                 ));
             }
         };
-        if !same_directory(&address.cwd, self.member.worktree) {
+        // By spelling, not by what it resolves to: the recorded `cwd` is the
+        // string onejudge passed as `oneharness run --cwd`, and oneharness keys
+        // its session store by that string (`onejudge::ControlAddress::cwd`), so
+        // a link to the same directory names a conversation nothing recorded.
+        if address.cwd != self.member.worktree {
             return Err(format!(
                 "the earlier conversation was filed under {}, and this run works in {}; a \
                  conversation is continued only from the directory it was filed under",
@@ -347,16 +351,6 @@ impl Decider<'_> {
             .and_then(std::process::Child::wait_with_output)
             .map_err(|err| format!("cannot run `{bin} {verb}`: {err}"))
     }
-}
-
-/// Whether two spellings name one directory: equal as written, or equal once
-/// both resolve — the earlier run's `cwd` is oneharness's spelling of it.
-fn same_directory(recorded: &Path, current: &Path) -> bool {
-    recorded == current
-        || matches!(
-            (recorded.canonicalize(), current.canonicalize()),
-            (Ok(a), Ok(b)) if a == b
-        )
 }
 
 fn exit_status(output: &Output) -> String {
