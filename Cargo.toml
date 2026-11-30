@@ -714,12 +714,7 @@ schemars = { version = "1", features = ["preserve_order"] }
 # nor restates; `EventSink`, `run_supervised` and `ProcessSupervisor` are
 # unchanged.
 # 0.36.0 is what is linked, in lockstep with onejudge 0.24.1 above; a consumer
-# linking this crate beside core 0.36 resolves one core. It crosses 0.35.0's
-# break (a replaced system prompt, Claude images with a schema, a native Codex
-# schema — `RunRequest` fields the literal in `src/harness.rs` defaults), the
-# 0.35.x usage and crush fixes, 0.35.4's session resumability report, and
-# 0.36.0's recording of sessions oneharness did not launch; none is a surface
-# this crate builds or restates.
+# linking this crate beside core 0.36 resolves one core.
 oneharness-core = "0.36.0"
 clap = { version = "4.6", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
