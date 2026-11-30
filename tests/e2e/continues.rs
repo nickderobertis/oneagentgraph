@@ -810,12 +810,19 @@ fn an_earlier_run_with_no_namesake_starts_the_worker_fresh() {
 fn an_earlier_member_with_no_control_record_starts_the_worker_fresh() {
     let journey = Journey::new(&["alpha"]);
     let earlier = journey.first(&[]);
+    // llmlint: ignore-block[tests_mirror_real_usage] the condition under test
+    // is a record that went missing from a run directory between two runs —
+    // the setup this task's acceptance criteria prescribe ("the earlier
+    // member's control record is removed before the second run"). No interface
+    // removes one file of a run on purpose; what reaches it in practice is a
+    // run directory damaged or pruned from outside, which is what this is.
     let record = journey
         .workspace
         .state()
         .join(&earlier.id)
         .join("members/alpha/control.json");
     std::fs::remove_file(&record).expect("the first run kept a control record");
+    // llmlint: ignore-end[tests_mirror_real_usage]
 
     let run = journey.second(&earlier, &journey.dir_a(), &[], &[]);
 
@@ -960,13 +967,46 @@ fn a_filter_excluding_the_event_still_continues_the_conversation() {
 }
 
 #[test]
-fn a_threshold_without_continues_is_refused_before_any_member_starts() {
+fn an_unusable_continuation_is_refused_before_any_member_starts() {
     let journey = Journey::new(&["alpha"]);
-    let run = journey.run(&journey.dir_a(), &["--compact-above-tokens", "10"], &[]);
-    run.expect_code(2);
-    assert!(run.stdout.trim().is_empty(), "{}", run.stdout);
-    assert!(run.stderr.contains("--continues"), "{}", run.stderr);
-    assert!(journey.conversations().is_empty(), "a member started");
+    let input = journey.workspace.write("material.txt", "the work to judge");
+    let input = input.display().to_string();
+    for (args, says) in [
+        // A threshold says when to compact a conversation it continues.
+        (vec!["--compact-above-tokens", "10"], "--continues"),
+        // A run id is joined onto the state directory, so one that could name
+        // a path outside it is no run id.
+        (vec!["--continues", "../elsewhere"], "--continues"),
+        // A judge-only run starts no agent side, so it has nothing to continue.
+        (
+            vec![
+                "--continues",
+                "node-scope-1-1",
+                "--judge-only",
+                "--member",
+                "alpha",
+                "--input",
+                &input,
+            ],
+            "--judge-only",
+        ),
+    ] {
+        let run = journey.run(&journey.dir_a(), &args, &[]);
+        run.expect_code(2);
+        assert!(run.stdout.trim().is_empty(), "{args:?}: {}", run.stdout);
+        assert!(run.stderr.contains(says), "{args:?}: {}", run.stderr);
+        assert!(
+            journey.conversations().is_empty(),
+            "{args:?}: a member started"
+        );
+        assert!(
+            std::fs::read_dir(journey.workspace.state())
+                .expect("the state directory")
+                .next()
+                .is_none(),
+            "{args:?}: a run was recorded"
+        );
+    }
 }
 
 /// The one file named `name` anywhere under `root`.
