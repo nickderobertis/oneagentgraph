@@ -43,8 +43,13 @@ mod interrupt;
 mod continues;
 // The idle-compaction journeys drive the same POSIX-shell `oneharness_bin`
 // wrapper `continues` does, for the same reason.
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] on the terms
+// the declaration above `background` states: this crate has exactly one e2e
+// target, and these journeys cost what the paced `two_party` journeys beside
+// them cost — one short paced run of the same doubled harness each, in parallel.
 #[cfg(unix)]
 mod idle_compact;
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 // llmlint: ignore-end[e2e_not_mocked]
 // llmlint: ignore-block[e2e_not_mocked] the same declaration `mod panel;` below
 // carries, for the same reason: the journeys are in tests/e2e/judge_only.rs,
