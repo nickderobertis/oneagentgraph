@@ -471,6 +471,19 @@ impl Hold {
                 self.end(Ended::Quiescent);
                 return ControlFlow::Break(());
             }
+            // Read only until the hold fires: a `reset_on` match that lands
+            // while a fired hold waits on its compaction stays in the schedule's
+            // subscription, and restarts the next hold, as a match landing
+            // mid-turn does.
+            //
+            // llmlint: ignore-block[changed_behavior_has_e2e] that deferral is
+            // the existing mid-turn path, which
+            // `tests/e2e/two_party.rs`'s
+            // `a_reset_on_match_left_mid_turn_is_honoured_at_the_next_hold`
+            // drives: a two-party hold reads the subscription here alone, so a match
+            // during the wait is held exactly as one during a turn is. A journey of
+            // its own would need a compaction held open across a second program's
+            // surfaced envelope to assert the same `take` one hold later.
             if !fired {
                 // The hold in progress, restarted by a match of the schedule's
                 // own `reset_on`, naming the envelope that caused it.
@@ -484,6 +497,7 @@ impl Hold {
                     );
                     continue;
                 }
+                // llmlint: ignore-end[changed_behavior_has_e2e]
                 let offered = self.offered.load(Ordering::SeqCst);
                 fired = if trigger.exists() {
                     let _ = std::fs::remove_file(&trigger);
@@ -515,7 +529,7 @@ impl Hold {
             // has finished, and opens the turn only then. One wait for every
             // cause of a firing — an `every`, a trigger, a note — because all
             // three set `fired` here; `tests/e2e/idle_compact.rs` holds a
-            // compaction open across the first two, and stops a member whose
+            // compaction open across each of them, and stops a member whose
             // hold fired while it waits.
             if compacting.is_some() {
                 continue;

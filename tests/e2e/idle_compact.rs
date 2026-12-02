@@ -30,6 +30,8 @@
 use std::path::PathBuf;
 use std::process::Child;
 
+use oneagentgraph::control::{self, Accepted, Addressee, Note, NoteDelivery, NoteOffered};
+use oneagentgraph::run::{MemberName, RunId};
 use serde_json::Value;
 
 use crate::support::{
@@ -40,6 +42,9 @@ use crate::two_party::{base_without_done_when, exit_of, of, stream, turns_of};
 
 /// The size every filed turn records.
 const SIZE: &str = "5000";
+
+/// The note offered into a hold whose compaction is in flight.
+const NOTE: &str = "sent while compacting: take it on the next turn";
 
 /// The task every journey runs: a conversation both kinds of judge continue
 /// turn after turn, so every supervisor turn below the cap opens a hold.
@@ -66,6 +71,9 @@ enum Judge {
     /// The repository's command double, as a monitor's is: no supervisor
     /// conversation to compact.
     Command,
+    /// A panel of both, labelled `reviewer` and `checks`: a supervisor side
+    /// per judge, each named by its label.
+    Panel,
 }
 
 /// One journey's workspace, conversation store and logs.
@@ -89,6 +97,11 @@ impl Journey {
         let judge_block = match judge {
             Judge::Harness => "    judge:\n      oneharness_config: ./oneharness.judge.toml\n",
             Judge::Command => "    judge:\n      command: [placeholder]\n",
+            Judge::Panel => concat!(
+                "    judge:\n",
+                "      - oneharness_config: ./oneharness.judge.toml\n        label: reviewer\n",
+                "      - command: [placeholder]\n        label: checks\n",
+            ),
         };
         let skeleton = format!(
             concat!(
@@ -108,8 +121,14 @@ impl Journey {
             extra = extra,
         );
         let mut values = vec![(FAKE_HARNESS_KEY.to_string(), fake_harness())];
-        if let Judge::Command = judge {
-            values.push(("members.worker.judge.command.0".into(), fake_provider()));
+        match judge {
+            Judge::Harness => {}
+            Judge::Command => {
+                values.push(("members.worker.judge.command.0".into(), fake_provider()));
+            }
+            Judge::Panel => {
+                values.push(("members.worker.judge.1.command.0".into(), fake_provider()));
+            }
         }
         journey.workspace.graph(&graph_with(&skeleton, &values));
         journey
@@ -506,6 +525,59 @@ fn a_supervisor_threshold_a_command_judge_cannot_take_is_reported_skipped_once()
         published[0]
     );
     assert!(journey.compacted().is_empty());
+    // Never read, so rendered with no size.
+    let rendered = journey.rendered();
+    assert!(
+        rendered
+            .lines()
+            .any(|line| line.contains(" worker conversation-compacted supervisor skipped: ")),
+        "{rendered}"
+    );
+}
+
+/// In a panel of judges every judge is a supervisor side of its own, reported
+/// and rendered under its label: the harness reviewer's conversation is
+/// compacted, and the command judge, which has none, is skipped.
+#[test]
+fn each_judge_of_a_panel_is_its_own_supervisor_side_named_by_its_label() {
+    let journey = Journey::new(
+        Judge::Panel,
+        2,
+        1,
+        "    idle_compact: {supervisor_above_tokens: 4000}\n",
+        "",
+    );
+    let run = journey.run(TASK, &[]);
+    settled_as_without(&journey, &run, 2);
+    let published = compactions(&run.events());
+    let labelled: Vec<(&Value, &Value, &Value)> = published
+        .iter()
+        .map(|payload| (&payload["side"], &payload["judge"], &payload["status"]))
+        .collect();
+    assert_eq!(
+        labelled,
+        [
+            (
+                &"supervisor".into(),
+                &"reviewer".into(),
+                &"compacted".into()
+            ),
+            (&"supervisor".into(), &"checks".into(), &"skipped".into()),
+        ],
+        "{}",
+        run.stdout
+    );
+    assert_eq!(journey.compacted().len(), 1);
+    let rendered = journey.rendered();
+    for line in [
+        " worker conversation-compacted supervisor compacted (reviewer) (5000 -> 500 tokens)",
+        " worker conversation-compacted supervisor skipped (checks): ",
+    ] {
+        assert!(
+            rendered.lines().any(|rendered| rendered.contains(line)),
+            "{line:?} in {rendered}"
+        );
+    }
 }
 
 #[test]
@@ -733,32 +805,55 @@ impl Gate {
 /// or a trigger — opens the next turn only once the compaction has finished.
 #[test]
 fn a_hold_that_fires_during_a_compaction_opens_the_next_turn_after_it() {
-    for (every, trigger) in [(1, false), (600, true)] {
+    for (every, cause) in [(1, "every"), (600, "trigger"), (600, "note")] {
         let journey = Journey::new(Judge::Command, 2, every, &agent_only(4000), "");
         let gate = Gate::in_(&journey);
         let held = gate.env();
         let child = journey.spawn(TASK, &[("FAKE_HARNESS_COMPACT_HOLD", &held)]);
         gate.until_held();
-        if trigger {
+        if cause == "trigger" {
             journey
                 .workspace
                 .run(&["trigger", &journey.run_id(), "worker"])
                 .expect_code(0);
         }
-        // Long past `every`, and past a trigger's tick: the hold has fired, and
-        // is waiting on the compaction.
+        // Offered, not waited on: a note is answered only once the turn it opens
+        // takes it, and that turn waits for the compaction held open here.
+        let offered = (cause == "note").then(|| {
+            let id = RunId::parse(&journey.run_id()).expect("a run id");
+            let member = MemberName::parse("worker").expect("a member name");
+            let note = Note::new(Addressee::Worker, NOTE).expect("a note with text in it");
+            let offered = control::offer_note(
+                &journey.workspace.state(),
+                &id,
+                &member,
+                &note,
+                &oneharness_bin(),
+            )
+            .expect("the run and its member are addressable");
+            let NoteOffered::Admitted(offer) = offered else {
+                panic!("a note offered into a hold was not admitted: {offered:?}");
+            };
+            offer
+        });
+        // Long past `every`, and past a trigger's or a note's tick: the hold
+        // has fired, and is waiting on the compaction.
         std::thread::sleep(std::time::Duration::from_millis(2500));
         let events = stream(&journey.workspace);
         assert_eq!(
             turns_of(&events, "worker", "assistant", "turn-started").len(),
             1,
-            "trigger {trigger}: a turn opened while its compaction was in flight"
+            "{cause}: a turn opened while its compaction was in flight"
         );
-        assert!(
-            of(&events, "cron-fired", "worker").is_empty(),
-            "trigger {trigger}"
-        );
+        assert!(of(&events, "cron-fired", "worker").is_empty(), "{cause}");
         gate.release();
+        if let Some(offer) = offered {
+            assert_eq!(
+                offer.wait().expect("the member answers its note"),
+                NoteDelivery::Accepted(Accepted::Queued),
+                "a note offered into a hold was not held for the next turn to open"
+            );
+        }
         let (code, stderr) = exit_of(child);
         assert_eq!(code, Some(1), "{stderr}");
 
@@ -767,12 +862,15 @@ fn a_hold_that_fires_during_a_compaction_opens_the_next_turn_after_it() {
         assert_eq!(compacted.len(), 1, "{events:?}");
         assert_eq!(compacted[0]["payload"]["status"], "compacted");
         let opened = turns_of(&events, "worker", "assistant", "turn-started");
-        assert_eq!(opened.len(), 2, "trigger {trigger}");
+        assert_eq!(opened.len(), 2, "{cause}");
+        if cause == "note" {
+            assert_eq!(opened[1]["payload"]["origin"], "delivered", "{events:?}");
+        }
         let seq = |event: &Value| event["seq"].as_u64().expect("a seq");
         let fired = of(&events, "cron-fired", "worker");
         assert!(
             seq(compacted[0]) < seq(fired[0]) && seq(fired[0]) < seq(opened[1]),
-            "trigger {trigger}: {events:?}"
+            "{cause}: {events:?}"
         );
         let fork = journey.turns("compact")[0]["token"].clone();
         assert_eq!(journey.turns("agent")[1]["resumed"], fork);
