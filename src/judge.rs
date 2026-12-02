@@ -93,7 +93,7 @@
 //! compacted are onejudge's; what is this crate's is only *when*: once per hold,
 //! as it opens, on a thread of its own so the hold keeps ticking — and a hold
 //! that fires waits for it to finish before the next turn opens, while one that
-//! ends the conversation cancels it first. See [`Compaction`].
+//! ends the conversation cancels it first. See `Compaction`.
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
