@@ -1727,6 +1727,21 @@ fn run_announcing(
             bar.clone()?,
         ))
     });
+    // The verdict as data, under the judged member's own labels, after its
+    // `member-settled` and before `graph-settled`: a caller reads it here rather
+    // than parsing stderr.
+    if let (Some(judged), Some(judging)) = (&judged, judging) {
+        let name = judging.member.as_str();
+        let persona = invocations
+            .get(name)
+            .and_then(|(invocation, _)| invocation.persona.as_deref());
+        emitter
+            .with_labels(member::labels(emitter.stream(), name, persona))
+            .emit(
+                EventKind::JudgeVerdict,
+                member::as_payload(&judged.payload(name)),
+            );
+    }
     let exit = match &judged {
         Some(judged) => judged.verdict.exit_code(),
         None if failed => EXIT_MEMBER_FAILED,

@@ -1471,3 +1471,264 @@ fn a_judge_config_that_skips_codexs_git_check_is_read_and_its_turn_settles() {
     );
     assert_eq!(launches(&workspace, "solo.log"), 1, "a judge started");
 }
+
+/// The judged member's one `judge-verdict` envelope, having asserted it is the
+/// only one and that it sits between that member's `member-settled` and
+/// `graph-settled`.
+fn verdict(run: &Run, member: &str) -> Value {
+    let verdicts = run.of_kind("judge-verdict");
+    assert_eq!(verdicts.len(), 1, "{:?}", run.kinds());
+    let kinds = run.kinds();
+    let at = kinds.iter().position(|kind| kind == "judge-verdict");
+    assert_eq!(
+        at.map(|at| (&kinds[at - 1][..], &kinds[at + 1][..])),
+        Some(("member-settled", "graph-settled")),
+        "{kinds:?}"
+    );
+    let envelope = verdicts[0].clone();
+    assert_eq!(envelope["labels"]["member"], member, "{envelope}");
+    assert_eq!(envelope["payload"]["member"], member, "{envelope}");
+    envelope["payload"].clone()
+}
+
+/// Every envelope a judge-only run emitted before `judge-verdict` existed, in
+/// the same order, with that envelope the one addition; and the fields a
+/// caller reads on them — the judged member, its settle, and the graph's — hold
+/// what the case implies.
+fn unchanged_but_for_the_verdict(
+    run: &Run,
+    member: &str,
+    before: &[&str],
+    completed: bool,
+    outcome: &str,
+    exit: i32,
+) {
+    let mut expected: Vec<&str> = before.to_vec();
+    let settle = expected
+        .iter()
+        .position(|kind| *kind == "member-settled")
+        .expect("a settle");
+    expected.insert(settle + 1, "judge-verdict");
+    assert_eq!(run.kinds(), expected, "{}", run.stdout);
+    let settled = &run.of_kind("member-settled")[0];
+    assert_eq!(settled["labels"]["member"], member, "{settled}");
+    assert_eq!(
+        settled["payload"]["completed"],
+        Value::Bool(completed),
+        "{settled}"
+    );
+    let graph = &run.of_kind("graph-settled")[0]["payload"];
+    assert_eq!(graph["exit_code"], exit, "{graph}");
+    assert_eq!(
+        graph["members"],
+        serde_json::json!({ member: outcome }),
+        "{graph}"
+    );
+}
+
+/// A judge-only run states its verdict as data: one `judge-verdict` envelope,
+/// after the judged member's settle and before the graph's, naming the member,
+/// the bar `--bar-fingerprint` prints, the verdict its exit code is, and — on a
+/// fail — each finding stderr lists, in that order, structured and with the
+/// bullet's exact text. Everything a caller read before is as it was: every
+/// other envelope, the stderr lines, the exit codes. Under `--output text` the
+/// verdict is one rendered line.
+#[test]
+fn a_judge_only_run_states_its_verdict_as_one_envelope() {
+    let workspace = workspace();
+    workspace.write(
+        "rejecting.yaml",
+        "name: rejecting\nuser:\n  persona: \"Reject until verified. fake:should-fail\"\n",
+    );
+    workspace.write(
+        "evasive.md",
+        "The plan, which the judge will not decide on. fake:unparseable\n",
+    );
+
+    // A pass: no findings, no reason, and nothing on stderr.
+    let pass = judge(&workspace, "planner", "plan.md", &[]);
+    pass.expect_code(0);
+    assert_eq!(pass.stderr, "", "a pass printed to stderr");
+    unchanged_but_for_the_verdict(
+        &pass,
+        "planner",
+        &[
+            "graph-started",
+            "member-started",
+            "oneharness-session",
+            "turn-started",
+            "judge-decided",
+            "judge-decided",
+            "turn-completed",
+            "member-settled",
+            "graph-settled",
+        ],
+        true,
+        "settled",
+        0,
+    );
+    let passed = verdict(&pass, "planner");
+    assert_eq!(passed["verdict"], "pass", "{passed}");
+    assert_eq!(
+        passed["bar_fingerprint"],
+        fingerprint(&workspace, "planner", &[]),
+        "{passed}"
+    );
+    assert_eq!(passed["findings"], serde_json::json!([]), "{passed}");
+    assert_eq!(passed["reason"], Value::Null, "{passed}");
+
+    // A fail: the reviewer's `continue` is a judge finding, then the bar's own
+    // boolean verdict, false, is a criterion finding.
+    let fail = judge(
+        &workspace,
+        "planner",
+        "plan.md",
+        &["--persona", "./rejecting.yaml"],
+    );
+    fail.expect_code(1);
+    unchanged_but_for_the_verdict(
+        &fail,
+        "planner",
+        &[
+            "graph-started",
+            "member-started",
+            "oneharness-session",
+            "turn-started",
+            "judge-decided",
+            "judge-decided",
+            "turn-message",
+            "turn-completed",
+            "member-settled",
+            "graph-settled",
+        ],
+        false,
+        "incomplete",
+        1,
+    );
+    let failed = verdict(&fail, "planner");
+    assert_eq!(failed["verdict"], "fail", "{failed}");
+    let bar = fingerprint(&workspace, "planner", &["--persona", "./rejecting.yaml"]);
+    assert_eq!(failed["bar_fingerprint"], bar, "{failed}");
+    assert_eq!(failed["reason"], Value::Null, "{failed}");
+    let findings = failed["findings"].as_array().expect("a list of findings");
+    assert_eq!(findings.len(), 2, "{failed}");
+    let decided = fail
+        .of_kind("judge-decided")
+        .into_iter()
+        .map(|event| event["payload"].clone())
+        .find(|decided| decided["decision"] != "done")
+        .expect("the reviewer did not pass");
+    assert_eq!(findings[0]["source"], "judge", "{failed}");
+    for field in ["judge", "kind", "decision", "reason"] {
+        assert_eq!(findings[0][field], decided[field], "{field}: {failed}");
+    }
+    assert_eq!(decided["judge"], "reviewer", "{decided}");
+    let criterion = settled(&fail)["verdict"]
+        .as_array()
+        .and_then(|verdicts| {
+            verdicts
+                .iter()
+                .find(|named| named["verdict"]["value"] == Value::Bool(false))
+                .cloned()
+        })
+        .expect("the bar's verdict is false");
+    assert_eq!(findings[1]["source"], "criterion", "{failed}");
+    assert_eq!(findings[1]["criterion"], criterion["criterion"], "{failed}");
+    assert_eq!(
+        findings[1]["reason"].as_str(),
+        criterion["verdict"]["reason"].as_str().map(str::trim),
+        "{failed}"
+    );
+    // Byte for byte what stderr prints, bullet by bullet and in order: the
+    // stderr is the header and those bullets, exactly as before.
+    let texts: Vec<&str> = findings
+        .iter()
+        .map(|finding| finding["text"].as_str().expect("a finding's text"))
+        .collect();
+    assert_eq!(
+        texts[0],
+        "reviewer (oneharness) continue: fake supervisor requires another turn"
+    );
+    let mut stderr = format!("oneagentgraph: planner failed its bar ({bar}):\n");
+    for text in &texts {
+        stderr.push_str(&format!("  - {text}\n"));
+    }
+    assert_eq!(fail.stderr, stderr);
+
+    // A could-not-judge: no findings, and the reason stderr prints.
+    let unjudged = judge(&workspace, "solo", "evasive.md", &[]);
+    unjudged.expect_code(2);
+    unchanged_but_for_the_verdict(
+        &unjudged,
+        "solo",
+        &[
+            "graph-started",
+            "member-started",
+            "oneharness-session",
+            "turn-started",
+            "oneharness-session",
+            "oneharness-session",
+            "turn-completed",
+            "member-settled",
+            "graph-settled",
+        ],
+        false,
+        "incomplete",
+        2,
+    );
+    let could_not = verdict(&unjudged, "solo");
+    assert_eq!(could_not["verdict"], "could-not-judge", "{could_not}");
+    assert_eq!(
+        could_not["bar_fingerprint"],
+        fingerprint(&workspace, "solo", &[]),
+        "{could_not}"
+    );
+    assert_eq!(could_not["findings"], serde_json::json!([]), "{could_not}");
+    let reason = could_not["reason"].as_str().expect("a reason");
+    assert!(reason.contains("did not parse"), "{reason}");
+    assert!(
+        unjudged.stderr.ends_with(&format!(
+            "oneagentgraph: solo could not judge the input: {reason}\n"
+        )),
+        "{}",
+        unjudged.stderr
+    );
+
+    // Rendered as one line under `--output text`, with the same exit.
+    let rendered = |run: &Run| -> Vec<String> {
+        run.stdout
+            .lines()
+            .filter(|line| line.contains(" judge-verdict"))
+            .map(str::to_string)
+            .collect()
+    };
+    let text = judge(&workspace, "planner", "plan.md", &["--output", "text"]);
+    text.expect_code(0);
+    let lines = rendered(&text);
+    assert_eq!(lines.len(), 1, "{}", text.stdout);
+    assert!(
+        lines[0].ends_with(" planner judge-verdict pass"),
+        "{lines:?}"
+    );
+    let text = judge(
+        &workspace,
+        "planner",
+        "plan.md",
+        &["--persona", "./rejecting.yaml", "--output", "text"],
+    );
+    text.expect_code(1);
+    let lines = rendered(&text);
+    assert_eq!(lines.len(), 1, "{}", text.stdout);
+    assert!(
+        lines[0].ends_with(" planner judge-verdict fail (2 findings)"),
+        "{lines:?}"
+    );
+    let text = judge(&workspace, "solo", "evasive.md", &["--output", "text"]);
+    text.expect_code(2);
+    let lines = rendered(&text);
+    assert_eq!(lines.len(), 1, "{}", text.stdout);
+    assert!(
+        lines[0].ends_with(&format!(" solo judge-verdict could-not-judge: {reason}")),
+        "{lines:?}"
+    );
+}

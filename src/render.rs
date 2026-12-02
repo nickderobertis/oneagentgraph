@@ -199,6 +199,25 @@ pub fn line(envelope: &Envelope) -> String {
                 format!("{verdict}: {reason}")
             }
         }
+        // The verdict, then how many findings a fail carries or why a
+        // could-not-judge could not; each finding's own text is on the wire.
+        EventKind::JudgeVerdict => {
+            let verdict = field(envelope, "verdict");
+            let findings = envelope
+                .payload
+                .get("findings")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let reason = field(envelope, "reason");
+            if findings > 0 {
+                let noun = if findings == 1 { "finding" } else { "findings" };
+                format!("{verdict} ({findings} {noun})")
+            } else if reason.is_empty() {
+                verdict
+            } else {
+                format!("{verdict}: {}", reason.lines().next().unwrap_or_default())
+            }
+        }
         EventKind::GraphSettled => format!("exit {}", field(envelope, "exit_code")),
     };
     let kind = envelope.kind.as_str();
@@ -529,6 +548,27 @@ mod tests {
                 EventKind::MemberSettled,
                 json!({"completed": true, "completion_reason": "verified"}),
                 "member-settled completed: verified",
+            ),
+            (
+                EventKind::JudgeVerdict,
+                json!({"verdict": "pass", "findings": [], "reason": Value::Null}),
+                "judge-verdict pass",
+            ),
+            (
+                EventKind::JudgeVerdict,
+                json!({"verdict": "fail", "findings": [{}, {}], "reason": Value::Null}),
+                "judge-verdict fail (2 findings)",
+            ),
+            (
+                EventKind::JudgeVerdict,
+                json!({"verdict": "fail", "findings": [{}], "reason": Value::Null}),
+                "judge-verdict fail (1 finding)",
+            ),
+            (
+                EventKind::JudgeVerdict,
+                json!({"verdict": "could-not-judge", "findings": [],
+                       "reason": "the judge side died\nwith more"}),
+                "judge-verdict could-not-judge: the judge side died",
             ),
             (
                 EventKind::GraphSettled,

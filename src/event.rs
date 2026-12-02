@@ -288,13 +288,16 @@ pub enum EventKind {
     /// A member settled: the full onejudge report is an artifact and the verdict
     /// is inline in the payload.
     MemberSettled,
+    /// A judge-only run's verdict on its member's bar, as data; see
+    /// [`JudgeVerdict`].
+    JudgeVerdict,
     /// Every member settled.
     GraphSettled,
 }
 
 impl EventKind {
     /// Every kind, in the order the contract lists them.
-    pub const ALL: [EventKind; 20] = [
+    pub const ALL: [EventKind; 21] = [
         EventKind::GraphStarted,
         EventKind::MemberStarted,
         EventKind::ConversationContinued,
@@ -314,6 +317,7 @@ impl EventKind {
         EventKind::CronFired,
         EventKind::CronReset,
         EventKind::MemberSettled,
+        EventKind::JudgeVerdict,
         EventKind::GraphSettled,
     ];
 
@@ -346,6 +350,7 @@ impl EventKind {
             EventKind::CronFired => "cron-fired",
             EventKind::CronReset => "cron-reset",
             EventKind::MemberSettled => "member-settled",
+            EventKind::JudgeVerdict => "judge-verdict",
             EventKind::GraphSettled => "graph-settled",
         }
     }
@@ -936,6 +941,44 @@ pub struct JudgeDecided {
     /// its own stream wrote.
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
+}
+
+/// The payload of an [`EventKind::JudgeVerdict`] event: what a judge-only run
+/// made of its input, stated as data rather than left to its exit code and
+/// stderr.
+///
+/// Published exactly once by a judge-only run that reaches a verdict — after the
+/// judged member's `member-settled` and before `graph-settled` — and by no other
+/// run. [`crate::judge_only::Judged::payload`] builds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JudgeVerdict {
+    /// The judged member.
+    pub member: String,
+    /// The bar it was judged against: what `--bar-fingerprint` prints for it.
+    pub bar_fingerprint: String,
+    /// The verdict, which the run's exit code also is.
+    pub verdict: VerdictWord,
+    /// What a `fail` found, in the order stderr lists it; empty otherwise.
+    pub findings: Vec<crate::judge_only::Finding>,
+    /// Why a `could-not-judge` could not; `null` otherwise.
+    pub reason: Option<String>,
+    /// Whether the emitter cut [`reason`](Self::reason) at
+    /// [`MAX_PAYLOAD_TEXT_BYTES`] — see [`JudgeDecided::truncated`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+/// A [`JudgeVerdict`]'s `verdict`, each one exit code of a judge-only run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum VerdictWord {
+    /// The bar was met — exit `0`.
+    Pass,
+    /// The input was judged and found short — exit `1`.
+    Fail,
+    /// No judgement was reached — exit `2`.
+    CouldNotJudge,
 }
 
 /// The payload of an [`EventKind::TurnActivity`] event: one tool call, or the
@@ -1641,6 +1684,7 @@ payload_messages! {
     OneharnessSession => OneharnessSession, "oneharness-session", 1;
     MemberDied => MemberDied, "member-died", 1;
     ConversationContinued => ConversationContinued, "conversation-continued", 1;
+    JudgeVerdict => JudgeVerdict, "judge-verdict", 1;
 }
 
 /// Stamps this process's events and writes them where the run said, through the
@@ -2299,7 +2343,7 @@ mod tests {
         let registry = registry();
         let ids: Vec<String> = registry.ids().iter().map(ToString::to_string).collect();
         let declared = payload_schemas();
-        assert_eq!(declared.len(), 16);
+        assert_eq!(declared.len(), 17);
         for (kind, schema) in &declared {
             // A version moves with any change to its payload's shape: the turn
             // records lost their always-present content fields, and the two
