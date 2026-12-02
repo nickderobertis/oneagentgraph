@@ -25,14 +25,15 @@ use oneagentgraph::error::{
 };
 use oneagentgraph::event::{
     session_label, Artifact, AttemptedCandidate, Cause, ConversationContinued, CronFired,
-    CronReset, Dimensions, Disposition, Envelope, EventFilter, EventKind, FallbackAdvanced, Labels,
-    MatchFields, Matcher, MemberDied, MemberStarted, NoteAccepted, NoteAdmitted, NoteWithdrawn,
-    OneharnessSession, Origin, Party, PreTurnContext, PreTurnOutcome, ResetCause, Role, Runner,
-    Source, TurnActivity, TurnCompleted, TurnInterrupted, TurnMessage, TurnStarted,
-    UndeliveredReason, Usage, WithdrawnReason, ENVELOPE_VERSION, MAX_ACTIVITY_DETAIL_CHARS,
-    MAX_PAYLOAD_TEXT_BYTES, MAX_SESSION_CHARS, ONEHARNESS_SESSION_ARTIFACT, SESSION_LABEL,
-    SOURCE_WORD,
+    CronReset, Dimensions, Disposition, Envelope, EventFilter, EventKind, FallbackAdvanced,
+    JudgeVerdict, Labels, MatchFields, Matcher, MemberDied, MemberStarted, NoteAccepted,
+    NoteAdmitted, NoteWithdrawn, OneharnessSession, Origin, Party, PreTurnContext, PreTurnOutcome,
+    ResetCause, Role, Runner, Source, TurnActivity, TurnCompleted, TurnInterrupted, TurnMessage,
+    TurnStarted, UndeliveredReason, Usage, VerdictWord, WithdrawnReason, ENVELOPE_VERSION,
+    MAX_ACTIVITY_DETAIL_CHARS, MAX_PAYLOAD_TEXT_BYTES, MAX_SESSION_CHARS,
+    ONEHARNESS_SESSION_ARTIFACT, SESSION_LABEL, SOURCE_WORD,
 };
+use oneagentgraph::judge_only::Finding;
 use oneagentgraph::liveness::{
     BACKGROUND_ENV, DEFAULT_HEARTBEAT_TIMEOUT, DEFAULT_STALL_TIMEOUT, HEARTBEAT_TIMEOUT_ENV,
     OWNER_LOCK_FILE, STALL_TIMEOUT_ENV,
@@ -71,6 +72,7 @@ const ALL_EVENT_KINDS: &[EventKind] = &[
     EventKind::CronFired,
     EventKind::CronReset,
     EventKind::MemberSettled,
+    EventKind::JudgeVerdict,
     EventKind::GraphSettled,
 ];
 
@@ -1582,6 +1584,67 @@ fn a_fallback_advanced_payload_names_the_identity_and_the_classified_reason() {
 /// The documented pointer at one oneharness invocation's conversation, driven
 /// through the public payload type and the artifact beside it.
 ///
+/// The documented `judge-verdict` payload is the one this build publishes: it
+/// reads through [`JudgeVerdict`] field for field, writes back as the same
+/// document, and its verdict words and finding sources are the ones the types
+/// spell. The e2e suite holds the binary to this same shape on a real run.
+#[test]
+fn a_judge_verdict_payload_carries_the_documented_verdict_and_findings() {
+    let documented: Value = serde_json::from_str(&fenced_block("json judge-verdict"))
+        .expect("the judge-verdict example is not JSON");
+    let verdict: JudgeVerdict = serde_json::from_value(documented.clone())
+        .expect("the documented judge-verdict payload does not parse");
+    assert_eq!(verdict.member, "worker");
+    assert_eq!(verdict.verdict, VerdictWord::Fail);
+    assert_eq!(verdict.bar_fingerprint.len(), 64);
+    assert_eq!(verdict.reason, None);
+    assert!(!verdict.truncated);
+    let texts: Vec<&str> = verdict.findings.iter().map(Finding::text).collect();
+    assert_eq!(
+        texts,
+        [
+            "reviewer (oneharness) continue: step two has no rollback",
+            "no-tbd: step two is TBD"
+        ]
+    );
+    assert!(matches!(
+        &verdict.findings[0],
+        Finding::Judge { judge, kind, decision, reason, .. }
+            if judge == "reviewer" && kind == "oneharness" && decision == "continue"
+                && reason == "step two has no rollback"
+    ));
+    assert!(matches!(
+        &verdict.findings[1],
+        Finding::Criterion { criterion, reason, .. }
+            if criterion == "no-tbd" && reason == "step two is TBD"
+    ));
+    // Written back exactly as documented: `reason` as `null` rather than
+    // omitted, and no `truncated` on a payload nothing cut.
+    assert_eq!(
+        serde_json::to_value(&verdict).expect("serializes"),
+        documented
+    );
+
+    // Every verdict word the contract names is one the type spells the same way
+    // — quoted there as the JSON strings they are, which also keeps them out of
+    // the kebab-case tokens the event-kinds test reads as kinds.
+    for (word, wire) in [
+        (VerdictWord::Pass, "pass"),
+        (VerdictWord::Fail, "fail"),
+        (VerdictWord::CouldNotJudge, "could-not-judge"),
+    ] {
+        assert_eq!(serde_json::to_value(word).expect("serializes"), json!(wire));
+        assert!(
+            CONTRACT.contains(&format!("`\"{wire}\"`")),
+            "{wire} is undocumented"
+        );
+    }
+    // A finding with a field neither source carries is refused, not dropped.
+    let mut typo = documented;
+    typo["findings"][1]["judge"] = json!("reviewer");
+    assert!(serde_json::from_value::<JudgeVerdict>(typo).is_err());
+}
+
 /// The block is its own fenced example rather than prose, because every field on
 /// it is one a consumer reads by name: the two that say *which* invocation, the
 /// one that says which identity ran it, and the four that resolve the record.

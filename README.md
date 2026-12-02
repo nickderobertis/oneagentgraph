@@ -168,6 +168,18 @@ and `2` when no judgement was reached. `--bar-fingerprint` in place of `--input`
 prints one digest of that bar and runs nothing, so a host can record what a pass
 was judged against; the judge-only run's `member-settled` carries the same digest.
 
+The verdict is also data: one `judge-verdict` envelope on the stream, after the
+member's `member-settled`, carries the `verdict` (`pass`, `fail` or
+`could-not-judge`), the `bar_fingerprint`, each finding — which judge or
+criterion, its decision and reason, and the exact `text` of its stderr line — and
+the could-not-judge `reason`, so a caller reads the findings rather than parsing
+stderr:
+
+```bash
+oneagentgraph run graphs/planner.yaml --judge-only --member worker --input plan.md \
+  | jq -r 'select(.kind == "judge-verdict") | .payload.findings[].text'
+```
+
 ## What past runs did
 
 A run's record is written when it starts and rewritten as it settles, so
