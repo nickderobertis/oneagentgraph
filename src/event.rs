@@ -248,9 +248,6 @@ pub enum EventKind {
     /// earlier run's conversation continued, compacted first, or a fresh one and
     /// why; see [`ConversationContinued`].
     ConversationContinued,
-    /// One side of a paced two-party member's conversation compacted, or not,
-    /// while the member was held between turns; see [`ConversationCompacted`].
-    ConversationCompacted,
     /// One of a member's declared pre-turn commands ran, and this is what it
     /// contributed to the turn about to begin; see [`PreTurnContext`].
     PreTurnContext,
@@ -296,6 +293,11 @@ pub enum EventKind {
     JudgeVerdict,
     /// Every member settled.
     GraphSettled,
+    /// One side of a paced two-party member's conversation compacted, or could
+    /// not be, while the member was held between turns; see
+    /// [`ConversationCompacted`]. Declared last rather than in contract order —
+    /// [`EventKind::ALL`] keeps that — so no earlier variant's discriminant moves.
+    ConversationCompacted,
 }
 
 impl EventKind {
