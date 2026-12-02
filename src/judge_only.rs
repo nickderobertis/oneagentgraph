@@ -207,25 +207,99 @@ impl Serialize for Findings {
 /// One thing a [`Verdict::Fail`] found short: the structured parts its
 /// [`text`](Finding::text) is formatted from, and that text.
 ///
-/// On the wire, a `judge-verdict` envelope's `findings` entry: `source` names
-/// which of the two it is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "source", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum Finding {
+/// Opaque, so the two cannot disagree: this module formats the text from the
+/// parts as it builds one, and a finding read off the wire is refused unless its
+/// `text` is exactly what its parts format to. On the wire, a `judge-verdict`
+/// envelope's `findings` entry, whose `source` names which of the two it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "FindingWire", into = "FindingWire")]
+pub struct Finding(FindingWire);
+
+/// A [`Finding`]'s structured parts, borrowed — see [`Finding::parts`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindingParts<'a> {
     /// One judge of the panel decided something other than `done`.
     Judge {
         /// The judge's label within its panel.
+        judge: &'a str,
+        /// The judge's provider kind — `oneharness`, `llmlint`, `command`, … —
+        /// as onejudge's own report names it.
+        kind: &'a str,
+        /// What it decided.
+        decision: UnmetDecision,
+        /// The judge's own reason, trimmed.
+        reason: &'a str,
+    },
+    /// One boolean criterion verdict came back `false`.
+    Criterion {
+        /// The criterion's name.
+        criterion: &'a str,
+        /// The verdict's own reason, trimmed.
+        reason: &'a str,
+    },
+}
+
+/// A judge's decision that did not pass the material: every decision onejudge
+/// records but `done`, in onejudge's own spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnmetDecision {
+    /// It handed back a next instruction.
+    Continue,
+    /// It judged the work incomplete but named no next instruction.
+    NoInstruction,
+    /// It answered in neither documented shape.
+    Unparseable,
+    /// Its call failed.
+    Error,
+}
+
+impl UnmetDecision {
+    /// The decision onejudge recorded, unless it was `done`.
+    fn of(decision: onejudge::Decision) -> Option<Self> {
+        match decision {
+            onejudge::Decision::Done => None,
+            onejudge::Decision::Continue => Some(Self::Continue),
+            onejudge::Decision::NoInstruction => Some(Self::NoInstruction),
+            onejudge::Decision::Unparseable => Some(Self::Unparseable),
+            onejudge::Decision::Error => Some(Self::Error),
+        }
+    }
+
+    /// The wire spelling — onejudge's own.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Continue => "continue",
+            Self::NoInstruction => "no_instruction",
+            Self::Unparseable => "unparseable",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// A [`Finding`] as the wire carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "source", rename_all = "kebab-case", deny_unknown_fields)]
+enum FindingWire {
+    /// See [`FindingParts::Judge`].
+    Judge {
+        /// The judge's label within its panel.
         judge: String,
-        /// The judge's provider kind: `oneharness`, `llmlint`, or `command`.
+        // llmlint: ignore[invalid_states_unrepresentable] onejudge's own
+        // `JudgeDecision::kind` is an open `String` — a panel's provider kinds
+        // are onejudge's to add — so a closed set here would refuse a report
+        // the engine this crate links legitimately writes.
+        /// The judge's provider kind, as onejudge's report names it.
         kind: String,
-        /// What it decided, in onejudge's own spelling — never `done`.
-        decision: String,
+        /// What it decided — never `done`.
+        decision: UnmetDecision,
         /// The judge's own reason, trimmed.
         reason: String,
         /// `<judge> (<kind>) <decision>: <reason>` — the stderr bullet's text.
         text: String,
     },
-    /// One boolean criterion verdict came back `false`.
+    /// See [`FindingParts::Criterion`].
     Criterion {
         /// The criterion's name.
         criterion: String,
@@ -236,35 +310,112 @@ pub enum Finding {
     },
 }
 
+impl FindingWire {
+    /// The text these parts format to, which is the stderr bullet's.
+    fn formatted(&self) -> String {
+        match self {
+            FindingWire::Judge {
+                judge,
+                kind,
+                decision,
+                reason,
+                ..
+            } => format!("{judge} ({kind}) {}: {reason}", decision.as_str()),
+            FindingWire::Criterion {
+                criterion, reason, ..
+            } => format!("{criterion}: {reason}"),
+        }
+    }
+}
+
+impl TryFrom<FindingWire> for Finding {
+    type Error = String;
+
+    fn try_from(wire: FindingWire) -> Result<Self, Self::Error> {
+        let formatted = wire.formatted();
+        let (FindingWire::Judge { text, .. } | FindingWire::Criterion { text, .. }) = &wire;
+        if *text != formatted {
+            return Err(format!(
+                "a finding's text {text:?} is not what its parts format to: {formatted:?}"
+            ));
+        }
+        Ok(Self(wire))
+    }
+}
+
+impl From<Finding> for FindingWire {
+    fn from(finding: Finding) -> Self {
+        finding.0
+    }
+}
+
+impl JsonSchema for Finding {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Finding".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        FindingWire::json_schema(generator)
+    }
+}
+
 impl Finding {
     /// A judge decision that was not `done`, with its text formatted from it.
-    fn judge(judge: &str, kind: &str, decision: &str, reason: &str) -> Self {
-        let reason = reason.trim().to_string();
-        Finding::Judge {
-            text: format!("{judge} ({kind}) {decision}: {reason}"),
+    fn judge(judge: &str, kind: &str, decision: UnmetDecision, reason: &str) -> Self {
+        Self::formatted(FindingWire::Judge {
             judge: judge.to_string(),
             kind: kind.to_string(),
-            decision: decision.to_string(),
-            reason,
-        }
+            decision,
+            reason: reason.trim().to_string(),
+            text: String::new(),
+        })
     }
 
     /// A boolean criterion verdict that was `false`, with its text formatted
     /// from it.
     fn criterion(criterion: &str, reason: &str) -> Self {
-        let reason = reason.trim().to_string();
-        Finding::Criterion {
-            text: format!("{criterion}: {reason}"),
+        Self::formatted(FindingWire::Criterion {
             criterion: criterion.to_string(),
-            reason,
-        }
+            reason: reason.trim().to_string(),
+            text: String::new(),
+        })
+    }
+
+    /// `wire` with its text set to what its parts format to.
+    fn formatted(mut wire: FindingWire) -> Self {
+        let formatted = wire.formatted();
+        let (FindingWire::Judge { text, .. } | FindingWire::Criterion { text, .. }) = &mut wire;
+        *text = formatted;
+        Self(wire)
     }
 
     /// The one-line text this finding is reported as on stderr.
     #[must_use]
     pub fn text(&self) -> &str {
-        match self {
-            Finding::Judge { text, .. } | Finding::Criterion { text, .. } => text,
+        match &self.0 {
+            FindingWire::Judge { text, .. } | FindingWire::Criterion { text, .. } => text,
+        }
+    }
+
+    /// The structured parts [`text`](Self::text) is formatted from.
+    #[must_use]
+    pub fn parts(&self) -> FindingParts<'_> {
+        match &self.0 {
+            FindingWire::Judge {
+                judge,
+                kind,
+                decision,
+                reason,
+                ..
+            } => FindingParts::Judge {
+                judge,
+                kind,
+                decision: *decision,
+                reason,
+            },
+            FindingWire::Criterion {
+                criterion, reason, ..
+            } => FindingParts::Criterion { criterion, reason },
         }
     }
 }
@@ -596,14 +747,10 @@ fn incomplete(report: Option<&onejudge::Report>) -> Verdict {
         .judge_decisions
         .iter()
         .flat_map(|turn| &turn.decisions)
-        .filter(|decision| decision.decision != onejudge::Decision::Done)
-        .map(|decision| {
-            Finding::judge(
-                &decision.judge,
-                &decision.kind.to_string(),
-                decision.decision.as_str(),
-                &decision.reason,
-            )
+        .filter_map(|decision| {
+            UnmetDecision::of(decision.decision).map(|unmet| {
+                Finding::judge(&decision.judge, &decision.kind, unmet, &decision.reason)
+            })
         });
     let verdicts = report
         .verdicts
@@ -889,7 +1036,12 @@ mod tests {
     fn a_fail_is_never_empty() {
         assert!(Findings::of(Vec::new()).is_none());
         let findings = Findings::of(vec![
-            Finding::judge("lint", "llmlint", "continue", " two violations\n"),
+            Finding::judge(
+                "lint",
+                "llmlint",
+                UnmetDecision::Continue,
+                " two violations\n",
+            ),
             Finding::criterion("the task is complete", "not yet"),
         ])
         .expect("two findings");

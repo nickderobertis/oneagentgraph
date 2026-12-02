@@ -64,7 +64,7 @@
 //! | `fake:spawn-ticker=<path>` | leave a **detached** ticker behind, which no cascade down the chain reaches |
 //! | `fake:supervisor-hold=<path>` | *judge side only:* write `<path>.entered` as the supervisor's turn begins, then block until `<path>` exists or an interrupt arrives |
 //! | `fake:next-turn=<path>` | *judge side only:* while `<path>` exists, continue the conversation with that file's contents as the next user turn, and consume it |
-//! | `fake:unparseable` | *judge side only:* answer the supervisor in prose that is neither documented decision shape, every time it is asked |
+//! | `fake:unparseable` | *judge side only:* answer the supervisor in two lines of prose that are neither documented decision shape, every time it is asked |
 //! | `fake:record-prompt=<path>` | append the exact prompt this side was given |
 //! | `fake:record-supervisor-prompt=<path>` | *judge side only:* append the exact prompt the supervisor was given |
 //! | `fake:record-cwd=<path>` | append the directory this process was started in |
@@ -1590,7 +1590,9 @@ fn answer(prompt: &str) -> Result<String, String> {
         // there is no next turn for a message to be. A continuing one carries
         // both.
         if steers(prompt, "unparseable") {
-            return Ok("I would rather not say whether this is done.".into());
+            // Two lines, as a model's prose often is: what a caller shows of
+            // a could-not-judge reason quoting it has to survive a line break.
+            return Ok("I would rather not say\nwhether this is done.".into());
         }
         if steers(prompt, "should-fail") {
             return Ok(json!({

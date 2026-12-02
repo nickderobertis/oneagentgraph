@@ -1686,6 +1686,8 @@ fn a_judge_only_run_states_its_verdict_as_one_envelope() {
     assert_eq!(could_not["findings"], serde_json::json!([]), "{could_not}");
     let reason = could_not["reason"].as_str().expect("a reason");
     assert!(reason.contains("did not parse"), "{reason}");
+    // The judge's prose answer spans two lines, and the reason quotes it.
+    assert!(reason.contains('\n'), "{reason}");
     assert!(
         unjudged.stderr.ends_with(&format!(
             "oneagentgraph: solo could not judge the input: {reason}\n"
@@ -1723,12 +1725,30 @@ fn a_judge_only_run_states_its_verdict_as_one_envelope() {
         lines[0].ends_with(" planner judge-verdict fail (2 findings)"),
         "{lines:?}"
     );
+    // One finding is counted in the singular: `solo`'s bare harness side
+    // records no per-judge decision, so its bar's own verdict is the only one.
+    let text = judge(
+        &workspace,
+        "solo",
+        "plan.md",
+        &["--persona", "./rejecting.yaml", "--output", "text"],
+    );
+    text.expect_code(1);
+    let lines = rendered(&text);
+    assert_eq!(lines.len(), 1, "{}", text.stdout);
+    assert!(
+        lines[0].ends_with(" solo judge-verdict fail (1 finding)"),
+        "{lines:?}"
+    );
+    // A reason spanning lines is drawn by its first, so the verdict stays one
+    // line of the rendering.
     let text = judge(&workspace, "solo", "evasive.md", &["--output", "text"]);
     text.expect_code(2);
     let lines = rendered(&text);
     assert_eq!(lines.len(), 1, "{}", text.stdout);
+    let first = reason.lines().next().unwrap_or_default();
     assert!(
-        lines[0].ends_with(&format!(" solo judge-verdict could-not-judge: {reason}")),
+        lines[0].ends_with(&format!(" solo judge-verdict could-not-judge: {first}")),
         "{lines:?}"
     );
 }

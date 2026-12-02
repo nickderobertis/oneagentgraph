@@ -33,7 +33,7 @@ use oneagentgraph::event::{
     MAX_ACTIVITY_DETAIL_CHARS, MAX_PAYLOAD_TEXT_BYTES, MAX_SESSION_CHARS,
     ONEHARNESS_SESSION_ARTIFACT, SESSION_LABEL, SOURCE_WORD,
 };
-use oneagentgraph::judge_only::Finding;
+use oneagentgraph::judge_only::{Finding, FindingParts, UnmetDecision};
 use oneagentgraph::liveness::{
     BACKGROUND_ENV, DEFAULT_HEARTBEAT_TIMEOUT, DEFAULT_STALL_TIMEOUT, HEARTBEAT_TIMEOUT_ENV,
     OWNER_LOCK_FILE, STALL_TIMEOUT_ENV,
@@ -1607,17 +1607,22 @@ fn a_judge_verdict_payload_carries_the_documented_verdict_and_findings() {
             "no-tbd: step two is TBD"
         ]
     );
-    assert!(matches!(
-        &verdict.findings[0],
-        Finding::Judge { judge, kind, decision, reason, .. }
-            if judge == "reviewer" && kind == "oneharness" && decision == "continue"
-                && reason == "step two has no rollback"
-    ));
-    assert!(matches!(
-        &verdict.findings[1],
-        Finding::Criterion { criterion, reason, .. }
-            if criterion == "no-tbd" && reason == "step two is TBD"
-    ));
+    assert_eq!(
+        verdict.findings[0].parts(),
+        FindingParts::Judge {
+            judge: "reviewer",
+            kind: "oneharness",
+            decision: UnmetDecision::Continue,
+            reason: "step two has no rollback",
+        }
+    );
+    assert_eq!(
+        verdict.findings[1].parts(),
+        FindingParts::Criterion {
+            criterion: "no-tbd",
+            reason: "step two is TBD",
+        }
+    );
     // Written back exactly as documented: `reason` as `null` rather than
     // omitted, and no `truncated` on a payload nothing cut.
     assert_eq!(
@@ -1639,10 +1644,19 @@ fn a_judge_verdict_payload_carries_the_documented_verdict_and_findings() {
             "{wire} is undocumented"
         );
     }
-    // A finding with a field neither source carries is refused, not dropped.
-    let mut typo = documented;
+    // A finding with a field neither source carries is refused, not dropped;
+    // so is one whose text says other than its parts, and a judge finding
+    // claiming `done`, which passes and so is no finding.
+    let mut typo = documented.clone();
     typo["findings"][1]["judge"] = json!("reviewer");
     assert!(serde_json::from_value::<JudgeVerdict>(typo).is_err());
+    let mut contradicted = documented.clone();
+    contradicted["findings"][0]["reason"] = json!("something else");
+    assert!(serde_json::from_value::<JudgeVerdict>(contradicted).is_err());
+    let mut passing = documented;
+    passing["findings"][0]["decision"] = json!("done");
+    passing["findings"][0]["text"] = json!("reviewer (oneharness) done: step two has no rollback");
+    assert!(serde_json::from_value::<JudgeVerdict>(passing).is_err());
 }
 
 /// The block is its own fenced example rather than prose, because every field on
