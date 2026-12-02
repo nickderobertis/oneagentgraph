@@ -432,6 +432,8 @@ impl Hold {
             .as_mut()
             .and_then(|compaction| compaction.start(&name));
         // llmlint: ignore-end[changed_behavior_has_e2e]
+        // Whether this hold has fired, and waits only for its compaction.
+        let mut fired = false;
         loop {
             std::thread::sleep(HOLD_TICK);
             // The wait is the schedule's, not silence: the activity watchdog on
@@ -469,52 +471,55 @@ impl Hold {
                 self.end(Ended::Quiescent);
                 return ControlFlow::Break(());
             }
-            // The hold in progress, restarted by a match of the schedule's own
-            // `reset_on`, naming the envelope that caused it.
-            if let Some(cause) = self.reset_on() {
-                counting_since = self.state.restart.announce(
-                    emitter,
-                    as_payload(&crate::event::CronReset {
-                        scheduled_note: None,
-                        cause: Some(cause),
-                    }),
-                );
-                continue;
-            }
-            let offered = self.offered.load(Ordering::SeqCst);
-            let fired = if trigger.exists() {
-                let _ = std::fs::remove_file(&trigger);
-                true
-            } else if offered != self.seen_offered || self.note_untaken() {
-                // A note is delivered into the next turn to open, so the turn
-                // opens now rather than after `every`: a manager's note to a
-                // paced monitor is never held for the cadence, and nor is a
-                // scheduled one.
-                true
-            } else {
-                // Read once, so the fixture pauses at exactly the expiry this
-                // tick acts on.
-                let expired = counting_since.elapsed() >= self.pace.every;
-                #[cfg(feature = "test-doubles")]
-                if expired {
-                    self.pause_at_expiry();
-                }
-                expired
-            };
             if !fired {
-                continue;
+                // The hold in progress, restarted by a match of the schedule's
+                // own `reset_on`, naming the envelope that caused it.
+                if let Some(cause) = self.reset_on() {
+                    counting_since = self.state.restart.announce(
+                        emitter,
+                        as_payload(&crate::event::CronReset {
+                            scheduled_note: None,
+                            cause: Some(cause),
+                        }),
+                    );
+                    continue;
+                }
+                let offered = self.offered.load(Ordering::SeqCst);
+                fired = if trigger.exists() {
+                    let _ = std::fs::remove_file(&trigger);
+                    true
+                } else if offered != self.seen_offered || self.note_untaken() {
+                    // A note is delivered into the next turn to open, so the
+                    // turn opens now rather than after `every`: a manager's note
+                    // to a paced monitor is never held for the cadence, and nor
+                    // is a scheduled one.
+                    true
+                } else {
+                    // Read once, so the fixture pauses at exactly the expiry
+                    // this tick acts on.
+                    let expired = counting_since.elapsed() >= self.pace.every;
+                    #[cfg(feature = "test-doubles")]
+                    if expired {
+                        self.pause_at_expiry();
+                    }
+                    expired
+                };
+                if !fired {
+                    continue;
+                }
+                self.seen_offered = offered;
             }
             // The next turn resumes each side through its session name, which a
-            // compaction in flight is about to rebind: it opens only once the
-            // compaction has finished. One wait for every cause of a firing — an
-            // `every`, a trigger, a note — because all three reach it through
-            // this one branch; `tests/e2e/idle_compact.rs` holds a compaction
-            // open across the first two. A `reset_on` restarts the count above
-            // and leaves a compaction in flight alone.
-            if let Some(done) = compacting.take() {
-                done.finish(emitter);
+            // compaction in flight is about to rebind: a hold that fired keeps
+            // ticking — reading what ends it, as above — until the compaction
+            // has finished, and opens the turn only then. One wait for every
+            // cause of a firing — an `every`, a trigger, a note — because all
+            // three set `fired` here; `tests/e2e/idle_compact.rs` holds a
+            // compaction open across the first two, and stops a member whose
+            // hold fired while it waits.
+            if compacting.is_some() {
+                continue;
             }
-            self.seen_offered = offered;
             self.state.holding.store(false, Ordering::SeqCst);
             emitter.emit(EventKind::CronFired, serde_json::Map::new());
             return ControlFlow::Continue(());

@@ -115,7 +115,6 @@ impl Journey {
         journey
     }
 
-    /// Rewrite the graph through `edit`, as a parsed document.
     fn edit_graph(&self, edit: impl FnOnce(&mut Value)) {
         let mut document: Value =
             oneagentgraph::yaml::from_str(&self.workspace.read("graph.yaml")).expect("YAML");
@@ -124,7 +123,6 @@ impl Journey {
             .graph(&oneagentgraph::yaml::to_string(&document).expect("the graph serializes"));
     }
 
-    /// What `oneagentgraph render` makes of the run's stored stream.
     fn rendered(&self) -> String {
         let stored = self
             .workspace
@@ -138,7 +136,6 @@ impl Journey {
         rendered.stdout
     }
 
-    /// The environment every run is given beside `env`.
     fn environment(&self, env: &[(&str, &str)]) -> Vec<(String, String)> {
         let at = |name: &str| self.workspace.at(name).display().to_string();
         let mut all = vec![
@@ -174,7 +171,6 @@ impl Journey {
         ]
     }
 
-    /// Run the graph to its end.
     fn run(&self, task: &str, env: &[(&str, &str)]) -> Run {
         let env = self.environment(env);
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -183,7 +179,6 @@ impl Journey {
         self.workspace.run_with(&args, &env)
     }
 
-    /// Start the graph and leave it running.
     fn spawn(&self, task: &str, env: &[(&str, &str)]) -> Child {
         let env = self.environment(env);
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -192,7 +187,6 @@ impl Journey {
         self.workspace.spawn_with(&args, &env)
     }
 
-    /// Every line the stand-in logged, in order.
     fn conversations(&self) -> Vec<Value> {
         self.workspace
             .read("conversations.jsonl")
@@ -201,7 +195,6 @@ impl Journey {
             .collect()
     }
 
-    /// The stand-in's turns of `side`, in order.
     fn turns(&self, side: &str) -> Vec<Value> {
         self.conversations()
             .into_iter()
@@ -209,7 +202,6 @@ impl Journey {
             .collect()
     }
 
-    /// The tokens the stand-in compacted, in order.
     fn compacted(&self) -> Vec<String> {
         self.turns("compact")
             .iter()
@@ -217,7 +209,6 @@ impl Journey {
             .collect()
     }
 
-    /// Every verb the run's `oneharness_bin` was handed, one line each.
     fn verbs(&self) -> Vec<String> {
         self.workspace
             .read("verbs.log")
@@ -226,7 +217,6 @@ impl Journey {
             .collect()
     }
 
-    /// The `session context` and `compact` invocations.
     fn idle_verbs(&self) -> Vec<String> {
         self.verbs()
             .into_iter()
@@ -234,7 +224,6 @@ impl Journey {
             .collect()
     }
 
-    /// The one run's id.
     fn run_id(&self) -> String {
         crate::two_party::run_id(&self.workspace)
     }
@@ -256,7 +245,6 @@ impl Journey {
             .to_string()
     }
 
-    /// What `oneharness session context` answers for the agent side now.
     fn agent_context(&self) -> Value {
         let output = std::process::Command::new(oneharness_bin())
             .args([
@@ -284,17 +272,14 @@ impl Journey {
     }
 }
 
-/// The `idle_compact:` line setting both thresholds.
 fn both(agent: u64, supervisor: u64) -> String {
     format!("    idle_compact: {{agent_above_tokens: {agent}, supervisor_above_tokens: {supervisor}}}\n")
 }
 
-/// The `idle_compact:` line setting the agent's threshold alone.
 fn agent_only(agent: u64) -> String {
     format!("    idle_compact: {{agent_above_tokens: {agent}}}\n")
 }
 
-/// Every `conversation-compacted` payload, in stream order.
 fn compactions(events: &[Value]) -> Vec<Value> {
     of(events, "conversation-compacted", "worker")
         .into_iter()
@@ -326,7 +311,6 @@ fn settled_as_without(journey: &Journey, run: &Run, turns: usize) {
     );
 }
 
-/// Assert the second agent turn resumed `token`.
 fn second_agent_turn_resumed(journey: &Journey, token: &str) {
     let agent = journey.turns("agent");
     assert!(agent.len() >= 2, "{agent:?}");
@@ -658,6 +642,26 @@ fn a_members_threshold_overrides_its_base_configs_for_its_side_alone() {
     assert_eq!(journey.compacted().len(), 4);
 }
 
+/// A threshold set only in the base config, with no `idle_compact` on the
+/// member, compacts the member all the same.
+#[test]
+fn a_threshold_set_only_in_the_base_config_compacts_the_member() {
+    let journey = Journey::new(Judge::Command, 2, 1, "", "");
+    let mut base = base_without_done_when("");
+    base.push_str("idle_compact:\n  agent_above_tokens: 4000\n");
+    journey.workspace.write("base.yaml", &base);
+    let run = journey.run(TASK, &[]);
+    settled_as_without(&journey, &run, 2);
+    let published = compactions(&run.events());
+    assert_eq!(published.len(), 1, "{}", run.stdout);
+    assert_eq!(published[0]["status"], "compacted");
+    let agent = journey.turns("agent");
+    assert_eq!(
+        journey.compacted(),
+        [agent[0]["token"].as_str().expect("a token")]
+    );
+}
+
 /// The persona sets both sides; the member overrides only the supervisor's,
 /// above the size, so the supervisor is left as it is while the agent keeps the
 /// persona's threshold and compacts by it.
@@ -781,12 +785,18 @@ fn a_hold_that_fires_during_a_compaction_opens_the_next_turn_after_it() {
 /// turn opens, and the conversation is the one it was.
 #[test]
 fn a_stop_or_cancel_during_a_compaction_cancels_it_and_ends_the_member_as_at_any_hold() {
-    for member in [None, Some("worker")] {
-        let journey = Journey::new(Judge::Command, 3, 600, &agent_only(4000), "");
+    // The last case's hold has already fired, and is waiting on the compaction
+    // alone when the stop arrives.
+    for (member, every) in [(None, 600), (Some("worker"), 600), (None, 1)] {
+        let journey = Journey::new(Judge::Command, 3, every, &agent_only(4000), "");
         let gate = Gate::in_(&journey);
         let held = gate.env();
         let child = journey.spawn(TASK, &[("FAKE_HARNESS_COMPACT_HOLD", &held)]);
         gate.until_held();
+        if every == 1 {
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            assert!(of(&stream(&journey.workspace), "cron-fired", "worker").is_empty());
+        }
         let scratch = journey.scratch();
         assert!(
             !oneagentgraph::scratch::stamped_for(&scratch).is_empty(),
