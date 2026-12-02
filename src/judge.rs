@@ -86,6 +86,14 @@
 //! of the schedule's own `reset_on` restarts it. It refreshes the activity clock every tick, so the
 //! watchdog on the supervising thread never reads the wait as a stall, and that
 //! thread's heartbeat is untouched by it.
+//!
+//! A hold is also when the conversation is idle, so it is when onejudge's idle
+//! compaction runs ([`onejudge::IdleCompaction`], taken from the plan before the
+//! engine is handed it). Which sessions, which thresholds and how a side is
+//! compacted are onejudge's; what is this crate's is only *when*: once per hold,
+//! as it opens, on a thread of its own so the hold keeps ticking — and a hold
+//! that fires waits for it to finish before the next turn opens, while one that
+//! ends the conversation cancels it first. See [`Compaction`].
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -286,6 +294,9 @@ struct Hold {
     /// The member's run-time clocks: its schedule's `reset_on` subscription,
     /// and its scheduled notes — see [`crate::scheduled`].
     clocks: Option<Arc<crate::scheduled::MemberClocks>>,
+    /// onejudge's idle compaction, when the effective config set a threshold on
+    /// either side.
+    compaction: Option<Compaction>,
 }
 
 impl Hold {
@@ -295,6 +306,7 @@ impl Hold {
         scratch: &Path,
         offered: Arc<AtomicU64>,
         state: Arc<HoldState>,
+        compaction: Option<Compaction>,
     ) -> Self {
         Self {
             pace,
@@ -305,6 +317,7 @@ impl Hold {
             seen_offered: 0,
             state,
             clocks: crate::scheduled::of(scratch),
+            compaction,
         }
     }
 
@@ -402,16 +415,31 @@ impl Hold {
             emitter.emit(EventKind::CronFired, serde_json::Map::new());
             return ControlFlow::Continue(());
         }
+        // The conversation is idle from here until the next turn opens, so this
+        // is when its sides are compacted — off this loop, which keeps reading
+        // what ends the hold while the compaction runs.
+        let mut compacting = self
+            .compaction
+            .as_mut()
+            .and_then(|compaction| compaction.start(&name));
         loop {
             std::thread::sleep(HOLD_TICK);
             // The wait is the schedule's, not silence: the activity watchdog on
             // the supervising thread reads this clock, and a hold longer than
             // the stall bound is still a member doing what it was asked.
             activity.store(elapsed_millis(started), Ordering::SeqCst);
+            // A compaction that finished is reported as soon as it has, rather
+            // than when the hold ends.
+            if compacting.as_ref().is_some_and(InFlight::is_finished) {
+                if let Some(done) = compacting.take() {
+                    done.finish(emitter);
+                }
+            }
             // A watchdog that condemned this member — the heartbeat one, since
             // the activity one cannot while this refreshes — is answered as the
             // engine would be answered mid-turn: by stopping.
             if abort.load(Ordering::SeqCst) {
+                cancel(compacting, emitter);
                 return ControlFlow::Break(());
             }
             // A stop beats everything else that landed in the same tick, for
@@ -422,10 +450,12 @@ impl Hold {
                 if self.deaf_to_stop(&mut deaf_since) {
                     continue;
                 }
+                cancel(compacting, emitter);
                 self.end(Ended::Stopped);
                 return ControlFlow::Break(());
             }
             if self.pace.background && quiescent.exists() {
+                cancel(compacting, emitter);
                 self.end(Ended::Quiescent);
                 return ControlFlow::Break(());
             }
@@ -463,6 +493,12 @@ impl Hold {
             };
             if !fired {
                 continue;
+            }
+            // The next turn resumes each side through its session name, which a
+            // compaction in flight is about to rebind: it opens only once the
+            // compaction has finished.
+            if let Some(done) = compacting.take() {
+                done.finish(emitter);
             }
             self.seen_offered = offered;
             self.state.holding.store(false, Ordering::SeqCst);
@@ -504,6 +540,97 @@ impl Hold {
         };
         let since = since.get_or_insert_with(Instant::now);
         !seen.exists() && since.elapsed() < FIXTURE_HOLD
+    }
+}
+
+/// onejudge's idle compaction of one paced conversation, run at its holds.
+///
+/// The handle is onejudge's ([`onejudge::cli::Plan::idle_compaction`]): it
+/// knows which session and config list each side runs under and holds each to
+/// its threshold, and its [`run`](onejudge::IdleCompaction::run) never fails.
+/// What this adds is the hold's part — once per hold, on a helper thread — and
+/// what reaches the stream: one [`crate::event::ConversationCompacted`] per side
+/// whose status is [`published`](crate::event::ConversationCompacted::PUBLISHED),
+/// except a `skipped` side after the first run, which would otherwise repeat a
+/// configuration that cannot take effect at every pause. No outcome fails the
+/// member: the conversation goes on to its next turn whatever this reports.
+struct Compaction {
+    handle: onejudge::IdleCompaction,
+    /// Whether a run has already reported its `skipped` sides.
+    skipped_reported: bool,
+}
+
+impl Compaction {
+    /// The plan's handle, when it has a side to compact.
+    fn of(handle: onejudge::IdleCompaction) -> Option<Self> {
+        handle.is_configured().then_some(Self {
+            handle,
+            skipped_reported: false,
+        })
+    }
+
+    /// Start one run for `member` on a thread of its own.
+    ///
+    /// `None` when the host refused the thread: that hold compacts nothing,
+    /// which is the conversation running exactly as it would without the
+    /// setting, rather than a member killed over its housekeeping.
+    fn start(&mut self, member: &str) -> Option<InFlight> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let handle = self.handle.clone();
+        let flag = Arc::clone(&cancel);
+        let thread = std::thread::Builder::new()
+            .spawn(move || handle.run(&flag))
+            .ok()?;
+        let report_skipped = !self.skipped_reported;
+        self.skipped_reported = true;
+        Some(InFlight {
+            member: member.to_string(),
+            cancel,
+            thread,
+            report_skipped,
+        })
+    }
+}
+
+/// One run of [`Compaction`] in flight.
+struct InFlight {
+    member: String,
+    /// The flag handed to [`onejudge::IdleCompaction::run`].
+    cancel: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<Vec<onejudge::SideCompaction>>,
+    /// Whether this run reports `skipped` sides — the conversation's first.
+    report_skipped: bool,
+}
+
+impl InFlight {
+    fn is_finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    /// Wait for the run to return, and publish what it reports, in its order.
+    fn finish(self, emitter: &Emitter) {
+        // A panic in the handle is onejudge's bug, and the conversation goes on
+        // regardless: nothing is reported for a run that never returned.
+        let outcomes = self.thread.join().unwrap_or_default();
+        for outcome in &outcomes {
+            if outcome.status == onejudge::CompactionStatus::Skipped && !self.report_skipped {
+                continue;
+            }
+            if let Some(event) =
+                crate::event::ConversationCompacted::published(&self.member, outcome)
+            {
+                emitter.emit(EventKind::ConversationCompacted, as_payload(&event));
+            }
+        }
+    }
+}
+
+/// Cancel a compaction in flight, if there is one, and publish what it came to
+/// — onejudge leaves a cancelled side's conversation exactly as it was.
+fn cancel(compacting: Option<InFlight>, emitter: &Emitter) {
+    if let Some(compacting) = compacting {
+        compacting.cancel.store(true, Ordering::SeqCst);
+        compacting.finish(emitter);
     }
 }
 
@@ -648,6 +775,14 @@ pub fn run(launch: &JudgeLaunch, emitter: &Emitter, bounds: Bounds, scratch: &Pa
         endpoint.as_ref().map(crate::note::Endpoint::address),
     );
 
+    // onejudge's idle compaction, taken before the plan is handed to the run
+    // driver and once the spawn hook is on it, so the verbs a compaction spawns
+    // go into this member's group as its turns' do. Only a paced conversation is
+    // ever held, so only one is ever compacted.
+    let compaction = launch
+        .pace
+        .as_ref()
+        .and_then(|_| Compaction::of(plan.idle_compaction()));
     let turn_cap = plan.settings.max_turns as usize;
     let activity = Arc::new(AtomicU64::new(0));
     let abort = Arc::new(AtomicBool::new(false));
@@ -690,6 +825,7 @@ pub fn run(launch: &JudgeLaunch, emitter: &Emitter, bounds: Bounds, scratch: &Pa
                 scratch,
                 Arc::clone(&offered),
                 Arc::clone(&state),
+                compaction,
             )
         });
         // The gate this run's task asked for, if it asked for one — see

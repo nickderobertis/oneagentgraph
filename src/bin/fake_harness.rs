@@ -83,6 +83,7 @@
 //! | `FAKE_HARNESS_FILE_CONVERSATIONS=1` | file conversations by directory under `CLAUDE_CONFIG_DIR`, as Claude Code does — see [`Conversation`] |
 //! | `FAKE_HARNESS_CONTEXT_TOKENS=<n>\|none` | the context size each filed turn records (default [`DEFAULT_CONTEXT_TOKENS`]); `none` records no usage |
 //! | `FAKE_HARNESS_COMPACT=fail` | refuse a `/compact`, reporting a failed compaction |
+//! | `FAKE_HARNESS_COMPACT_HOLD=<path>` | write `<path>.entered` as a `/compact` begins, then block until `<path>` exists — a compaction observably in flight |
 //! | `FAKE_HARNESS_CONVERSATION_LOG=<path>` | append one JSON line per filed turn and compaction: whose, which side, the token resumed and the token it ran under |
 //! | `FAKE_HARNESS_WHO=<name>` | the name a filed turn's log line carries — set in a member's oneharness `[env]` so two members' turns read apart |
 //!
@@ -1346,12 +1347,36 @@ fn compact(argv: &[String]) -> std::process::ExitCode {
         return exit(1);
     };
     let fork = mint_token();
-    log_conversation(&json!({"side": "compact", "resumed": token, "token": fork}));
+    log_conversation(&json!({
+        "who": std::env::var("FAKE_HARNESS_WHO").ok(),
+        "side": "compact",
+        "resumed": token,
+        "token": fork,
+    }));
     let original = project.join(format!("{token}.jsonl"));
     let Ok(transcript) = std::fs::read_to_string(&original) else {
         eprintln!("fake-harness: no conversation at {}", original.display());
         return exit(1);
     };
+    // A compaction a journey holds open, so what ends a member while one is in
+    // flight can be made to happen on purpose. Nothing is filed until the gate
+    // opens, so one stopped here leaves the conversation exactly as it was.
+    if let Some(gate) = std::env::var("FAKE_HARNESS_COMPACT_HOLD")
+        .ok()
+        .and_then(|named| named_path(&named, "FAKE_HARNESS_COMPACT_HOLD"))
+    {
+        let mut entered = gate.clone().into_os_string();
+        entered.push(".entered");
+        let _ = std::fs::write(std::path::PathBuf::from(entered), "entered");
+        let deadline = std::time::Instant::now() + PARK_FOR;
+        while !gate.exists() {
+            if std::time::Instant::now() >= deadline {
+                eprintln!("fake-harness: a held compaction was never released");
+                return exit(1);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
     emit(&json!({"type": "system", "subtype": "init", "session_id": fork}));
     if std::env::var("FAKE_HARNESS_COMPACT").as_deref() == Ok("fail") {
         emit(&json!({

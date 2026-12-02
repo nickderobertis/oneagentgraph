@@ -248,6 +248,9 @@ pub enum EventKind {
     /// earlier run's conversation continued, compacted first, or a fresh one and
     /// why; see [`ConversationContinued`].
     ConversationContinued,
+    /// One side of a paced two-party member's conversation compacted, or not,
+    /// while the member was held between turns; see [`ConversationCompacted`].
+    ConversationCompacted,
     /// One of a member's declared pre-turn commands ran, and this is what it
     /// contributed to the turn about to begin; see [`PreTurnContext`].
     PreTurnContext,
@@ -297,10 +300,11 @@ pub enum EventKind {
 
 impl EventKind {
     /// Every kind, in the order the contract lists them.
-    pub const ALL: [EventKind; 21] = [
+    pub const ALL: [EventKind; 22] = [
         EventKind::GraphStarted,
         EventKind::MemberStarted,
         EventKind::ConversationContinued,
+        EventKind::ConversationCompacted,
         EventKind::PreTurnContext,
         EventKind::TurnStarted,
         EventKind::TurnActivity,
@@ -334,6 +338,7 @@ impl EventKind {
             EventKind::GraphStarted => "graph-started",
             EventKind::MemberStarted => "member-started",
             EventKind::ConversationContinued => "conversation-continued",
+            EventKind::ConversationCompacted => "conversation-compacted",
             EventKind::PreTurnContext => "pre-turn-context",
             EventKind::TurnStarted => "turn-started",
             EventKind::TurnActivity => "turn-activity",
@@ -1412,6 +1417,90 @@ pub const COMPACTED: &str = "compacted";
 /// conversation, exactly as a run with nothing to continue does.
 pub const FRESH: &str = "fresh";
 
+/// The payload of an [`EventKind::ConversationCompacted`] event: what one side
+/// of a paced two-party member's conversation came to when onejudge's idle
+/// compaction ran at a hold between its turns.
+///
+/// Every field but `member` is onejudge's [`onejudge::SideCompaction`], whose
+/// `side` and `status` are onejudge's own types, so the words are onejudge's
+/// and this crate keeps no copy of them. Only the statuses that say something
+/// happened, or could not, are published — [`ConversationCompacted::published`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationCompacted {
+    /// The member whose conversation this is.
+    pub member: String,
+    /// Which side: `agent` or `supervisor`.
+    #[schemars(schema_with = "compaction_side_schema")]
+    pub side: onejudge::CompactionSide,
+    /// A supervisor side's judge, by its label, inside a panel of more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge: Option<String>,
+    /// The oneharness session the side's turns run under; absent for a side
+    /// with none (`skipped`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// How it ended: `compacted`, `failed`, `cancelled`, `unread` or `skipped`.
+    #[schemars(schema_with = "compaction_status_schema")]
+    pub status: onejudge::CompactionStatus,
+    /// The size `oneharness session context` read, when one was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    /// The size after a compaction that completed and reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens_after: Option<u64>,
+    /// Why, for every status but `compacted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Whether the emitter cut `reason` at [`MAX_PAYLOAD_TEXT_BYTES`] — see
+    /// [`JudgeDecided::truncated`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+impl ConversationCompacted {
+    /// The statuses published: what happened to a side, or why it could not.
+    /// A side at or under its threshold, or one whose size could not be read,
+    /// is the ordinary idle pause and is not.
+    pub const PUBLISHED: [onejudge::CompactionStatus; 5] = [
+        onejudge::CompactionStatus::Compacted,
+        onejudge::CompactionStatus::Failed,
+        onejudge::CompactionStatus::Cancelled,
+        onejudge::CompactionStatus::Unread,
+        onejudge::CompactionStatus::Skipped,
+    ];
+
+    /// `member`'s payload for `outcome`, when its status is one published.
+    #[must_use]
+    pub fn published(member: &str, outcome: &onejudge::SideCompaction) -> Option<Self> {
+        Self::PUBLISHED.contains(&outcome.status).then(|| Self {
+            member: member.to_string(),
+            side: outcome.side,
+            judge: outcome.judge.clone(),
+            session: outcome.session.clone(),
+            status: outcome.status,
+            context_tokens: outcome.context_tokens,
+            context_tokens_after: outcome.context_tokens_after,
+            reason: outcome.reason.clone(),
+            truncated: false,
+        })
+    }
+}
+
+/// [`ConversationCompacted::side`]'s schema: onejudge's spelling of its sides.
+fn compaction_side_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "string", "enum": ["agent", "supervisor"]})
+}
+
+/// [`ConversationCompacted::status`]'s schema: onejudge's spelling of the
+/// statuses [`ConversationCompacted::PUBLISHED`] names.
+fn compaction_status_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "string",
+        "enum": ["compacted", "failed", "cancelled", "unread", "skipped"],
+    })
+}
+
 /// Which side of a two-party conversation an event came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -1684,6 +1773,7 @@ payload_messages! {
     OneharnessSession => OneharnessSession, "oneharness-session", 1;
     MemberDied => MemberDied, "member-died", 1;
     ConversationContinued => ConversationContinued, "conversation-continued", 1;
+    ConversationCompacted => ConversationCompacted, "conversation-compacted", 1;
     JudgeVerdict => JudgeVerdict, "judge-verdict", 1;
 }
 
@@ -2343,7 +2433,7 @@ mod tests {
         let registry = registry();
         let ids: Vec<String> = registry.ids().iter().map(ToString::to_string).collect();
         let declared = payload_schemas();
-        assert_eq!(declared.len(), 17);
+        assert_eq!(declared.len(), 18);
         for (kind, schema) in &declared {
             // A version moves with any change to its payload's shape: the turn
             // records lost their always-present content fields, and the two

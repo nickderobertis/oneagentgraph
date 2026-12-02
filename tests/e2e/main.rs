@@ -41,6 +41,10 @@ mod interrupt;
 // The journeys drive a POSIX-shell `oneharness_bin` wrapper; see the module.
 #[cfg(unix)]
 mod continues;
+// The idle-compaction journeys drive the same POSIX-shell `oneharness_bin`
+// wrapper `continues` does, for the same reason.
+#[cfg(unix)]
+mod idle_compact;
 // llmlint: ignore-end[e2e_not_mocked]
 // llmlint: ignore-block[e2e_not_mocked] the same declaration `mod panel;` below
 // carries, for the same reason: the journeys are in tests/e2e/judge_only.rs,

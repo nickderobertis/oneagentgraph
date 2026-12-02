@@ -155,6 +155,27 @@ pub fn line(envelope: &Envelope) -> String {
                 reason => format!("{head}: {}", reason.lines().next().unwrap_or_default()),
             }
         }
+        EventKind::ConversationCompacted => {
+            let mut head = format!("{} {}", field(envelope, "side"), field(envelope, "status"));
+            match field(envelope, "judge") {
+                judge if judge.is_empty() => {}
+                judge => head.push_str(&format!(" ({judge})")),
+            }
+            match (
+                field(envelope, "context_tokens"),
+                field(envelope, "context_tokens_after"),
+            ) {
+                (before, _) if before.is_empty() => {}
+                (before, after) if after.is_empty() => {
+                    head.push_str(&format!(" ({before} tokens)"))
+                }
+                (before, after) => head.push_str(&format!(" ({before} -> {after} tokens)")),
+            }
+            match field(envelope, "reason") {
+                reason if reason.is_empty() => head,
+                reason => format!("{head}: {}", reason.lines().next().unwrap_or_default()),
+            }
+        }
         EventKind::MemberHeartbeat => "alive".to_string(),
         EventKind::FallbackAdvanced => format!(
             "{} ({})",
@@ -512,6 +533,19 @@ mod tests {
                 json!({"member": "worker", "from_run": "g-1-2", "status": "fresh",
                        "reason": "no record\nsecond line"}),
                 "conversation-continued fresh from g-1-2: no record",
+            ),
+            (
+                EventKind::ConversationCompacted,
+                json!({"member": "worker", "side": "agent", "session": "s-agent",
+                       "status": "compacted", "context_tokens": 5000,
+                       "context_tokens_after": 500}),
+                "conversation-compacted agent compacted (5000 -> 500 tokens)",
+            ),
+            (
+                EventKind::ConversationCompacted,
+                json!({"member": "worker", "side": "supervisor", "judge": "lint",
+                       "status": "skipped", "reason": "a command\nsecond line"}),
+                "conversation-compacted supervisor skipped (lint): a command",
             ),
             (
                 EventKind::FallbackAdvanced,

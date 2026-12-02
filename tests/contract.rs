@@ -16,22 +16,22 @@ use oneagentgraph::cli::{MinAgeHours, DEFAULT_MIN_AGE_HOURS};
 use oneagentgraph::config::{
     AgentSide, ConfigRef, GraphConfig, JudgeSide, Member, OneharnessMember, OnejudgeMember,
     PreTurn, Schedule, ScheduledNote, DEFAULT_PRE_TURN_SECONDS, FIRST_BACKGROUND_VERSION,
-    FIRST_EVENT_FILTER_VERSION, FIRST_PERSONA_CATALOG_VERSION, FIRST_PRE_TURN_VERSION,
-    FIRST_SCHEDULED_NOTE_VERSION, FIRST_SCHEMA_VERSION, FIRST_START_AFTER_VERSION,
-    MAX_PRE_TURN_COMMANDS, MAX_PRE_TURN_SECONDS, SCHEMA_VERSION,
+    FIRST_EVENT_FILTER_VERSION, FIRST_IDLE_COMPACT_VERSION, FIRST_PERSONA_CATALOG_VERSION,
+    FIRST_PRE_TURN_VERSION, FIRST_SCHEDULED_NOTE_VERSION, FIRST_SCHEMA_VERSION,
+    FIRST_START_AFTER_VERSION, MAX_PRE_TURN_COMMANDS, MAX_PRE_TURN_SECONDS, SCHEMA_VERSION,
 };
 use oneagentgraph::error::{
     Error, EXIT_INVALID_CONFIG, EXIT_MEMBER_FAILED, EXIT_NO_CONTROLLABLE_TURN, EXIT_SUCCESS,
 };
 use oneagentgraph::event::{
-    session_label, Artifact, AttemptedCandidate, Cause, ConversationContinued, CronFired,
-    CronReset, Dimensions, Disposition, Envelope, EventFilter, EventKind, FallbackAdvanced,
-    JudgeVerdict, Labels, MatchFields, Matcher, MemberDied, MemberStarted, NoteAccepted,
-    NoteAdmitted, NoteWithdrawn, OneharnessSession, Origin, Party, PreTurnContext, PreTurnOutcome,
-    ResetCause, Role, Runner, Source, TurnActivity, TurnCompleted, TurnInterrupted, TurnMessage,
-    TurnStarted, UndeliveredReason, Usage, VerdictWord, WithdrawnReason, ENVELOPE_VERSION,
-    MAX_ACTIVITY_DETAIL_CHARS, MAX_PAYLOAD_TEXT_BYTES, MAX_SESSION_CHARS,
-    ONEHARNESS_SESSION_ARTIFACT, SESSION_LABEL, SOURCE_WORD,
+    session_label, Artifact, AttemptedCandidate, Cause, ConversationCompacted,
+    ConversationContinued, CronFired, CronReset, Dimensions, Disposition, Envelope, EventFilter,
+    EventKind, FallbackAdvanced, JudgeVerdict, Labels, MatchFields, Matcher, MemberDied,
+    MemberStarted, NoteAccepted, NoteAdmitted, NoteWithdrawn, OneharnessSession, Origin, Party,
+    PreTurnContext, PreTurnOutcome, ResetCause, Role, Runner, Source, TurnActivity, TurnCompleted,
+    TurnInterrupted, TurnMessage, TurnStarted, UndeliveredReason, Usage, VerdictWord,
+    WithdrawnReason, ENVELOPE_VERSION, MAX_ACTIVITY_DETAIL_CHARS, MAX_PAYLOAD_TEXT_BYTES,
+    MAX_SESSION_CHARS, ONEHARNESS_SESSION_ARTIFACT, SESSION_LABEL, SOURCE_WORD,
 };
 use oneagentgraph::judge_only::{Finding, FindingParts, UnmetDecision};
 use oneagentgraph::liveness::{
@@ -56,6 +56,7 @@ const ALL_EVENT_KINDS: &[EventKind] = &[
     EventKind::GraphStarted,
     EventKind::MemberStarted,
     EventKind::ConversationContinued,
+    EventKind::ConversationCompacted,
     EventKind::PreTurnContext,
     EventKind::TurnStarted,
     EventKind::TurnActivity,
@@ -1335,9 +1336,8 @@ fn the_documented_judge_only_surface_is_the_one_the_binary_parses() {
 #[test]
 fn the_documented_scheduled_notes_and_reset_on_require_schema_eleven() {
     assert_eq!(FIRST_SCHEDULED_NOTE_VERSION, 11);
-    assert_eq!(SCHEMA_VERSION, FIRST_SCHEDULED_NOTE_VERSION);
     let documented = fenced_block("yaml");
-    let older = documented.replace("version: 11\n", "version: 10\n");
+    let older = documented.replace(&format!("version: {SCHEMA_VERSION}\n"), "version: 10\n");
     let graph: GraphConfig = oneagentgraph::yaml::from_str(&older).expect("parses");
     let err = oneagentgraph::config::validate(&graph)
         .unwrap_err()
@@ -1346,6 +1346,167 @@ fn the_documented_scheduled_notes_and_reset_on_require_schema_eleven() {
         err.contains("requires graph schema version 11")
             && (err.contains("`scheduled_notes`") || err.contains("`schedule.reset_on`")),
         "{err}"
+    );
+}
+
+/// The documented graph's `idle_compact` is schema 12's — the current one — and
+/// the same document declaring schema 11 is refused by the field's name.
+#[test]
+fn the_documented_idle_compact_requires_schema_twelve() {
+    assert_eq!(FIRST_IDLE_COMPACT_VERSION, 12);
+    assert_eq!(SCHEMA_VERSION, FIRST_IDLE_COMPACT_VERSION);
+    let documented = fenced_block("yaml");
+    assert!(documented.starts_with("version: 12\n"), "{documented}");
+    let graph: GraphConfig = oneagentgraph::yaml::from_str(&documented).expect("parses");
+    let Some(Member::Onejudge(worker)) = graph.members.get("worker") else {
+        panic!("the documented worker is two-party")
+    };
+    assert!(worker.idle_compact.is_some(), "the example sets the field");
+    let older = documented.replace("version: 12\n", "version: 11\n");
+    let graph: GraphConfig = oneagentgraph::yaml::from_str(&older).expect("parses");
+    let err = oneagentgraph::config::validate(&graph)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("requires graph schema version 12") && err.contains("`idle_compact`"),
+        "{err}"
+    );
+    let bullet = CONTRACT
+        .lines()
+        .find(|line| line.starts_with("- From `version: 12`"))
+        .expect("the contract declares version 12");
+    for word in [
+        "idle_compact",
+        "agent_above_tokens",
+        "supervisor_above_tokens",
+        "schedule",
+    ] {
+        assert!(
+            bullet.contains(&format!("`{word}`")),
+            "`{word}` is undocumented"
+        );
+    }
+}
+
+/// The documented `conversation-compacted` payload is the one this build
+/// publishes, field for field, and the statuses the contract names are exactly
+/// the ones it publishes, spelled as onejudge spells them.
+#[test]
+fn the_documented_conversation_compacted_payload_is_the_one_this_build_publishes() {
+    let declared = fenced_block("rust idle-compact");
+    assert!(declared.contains("pub idle_compact: Option<onejudge::IdleCompact>"));
+    assert!(declared.contains(
+        "pub struct ConversationCompacted { pub member: String, pub side: \
+         onejudge::CompactionSide, pub judge: Option<String>, pub session: Option<String>, pub \
+         status: onejudge::CompactionStatus, pub context_tokens: Option<u64>, pub \
+         context_tokens_after: Option<u64>, pub reason: Option<String> }"
+    ));
+
+    let documented: Value = serde_json::from_str(&fenced_block("json conversation-compacted"))
+        .expect("the documented payload is JSON");
+    let payload: ConversationCompacted =
+        serde_json::from_value(documented.clone()).expect("the documented payload reads");
+    let ConversationCompacted {
+        member,
+        side,
+        judge,
+        session,
+        status,
+        context_tokens,
+        context_tokens_after,
+        reason,
+        truncated,
+    } = payload.clone();
+    // Each field at the type the contract declares it with.
+    let _: String = member;
+    let _: onejudge::CompactionSide = side;
+    let _: Option<String> = judge;
+    let _: onejudge::CompactionStatus = status;
+    let _: (Option<u64>, Option<u64>) = (context_tokens, context_tokens_after);
+    let _: Option<String> = reason;
+    let _: bool = truncated;
+    assert_eq!(
+        serde_json::to_value(&payload).expect("serializes"),
+        documented
+    );
+    assert_eq!(
+        session.as_deref(),
+        Some(onejudge::agent_session_name("node-scope-1792401955594-3399723-worker").as_str()),
+        "the example names the agent side's session as onejudge derives it"
+    );
+    assert_eq!(
+        EventKind::from_wire("conversation-compacted"),
+        Some(EventKind::ConversationCompacted)
+    );
+
+    // The kind's entry in the event-kinds paragraph names every field and every
+    // published status, and the bullet names the ones that are not published.
+    let (_, entry) = CONTRACT
+        .split_once("`conversation-compacted` (")
+        .expect("the contract lists conversation-compacted");
+    let entry = entry
+        .split_once("), `pre-turn-context`")
+        .expect("one entry")
+        .0;
+    let words = backticked_in(entry);
+    for field in [
+        "member",
+        "side",
+        "judge",
+        "session",
+        "status",
+        "context_tokens",
+        "context_tokens_after",
+        "reason",
+    ] {
+        assert!(
+            words.contains(&field.to_string()),
+            "`{field}` is undocumented"
+        );
+    }
+    for published in ConversationCompacted::PUBLISHED {
+        let spelled = serde_json::to_value(published).expect("serializes");
+        let spelled = spelled.as_str().expect("a word").to_string();
+        assert!(words.contains(&spelled), "`{spelled}` is undocumented");
+    }
+    let documented_statuses: Vec<&String> = words
+        .iter()
+        .filter(|word| serde_json::from_value::<onejudge::CompactionStatus>(json!(word)).is_ok())
+        .collect();
+    assert_eq!(
+        documented_statuses.len(),
+        ConversationCompacted::PUBLISHED.len(),
+        "the paragraph names a status this build does not publish: {documented_statuses:?}"
+    );
+    for side in [
+        onejudge::CompactionSide::Agent,
+        onejudge::CompactionSide::Supervisor,
+    ] {
+        let spelled = serde_json::to_value(side).expect("serializes");
+        assert!(words.contains(&spelled.as_str().expect("a word").to_string()));
+    }
+    let bullet = CONTRACT
+        .lines()
+        .find(|line| line.starts_with("- From `version: 12`"))
+        .expect("the contract declares version 12");
+    // Named in plain text rather than backticked: every backticked kebab-case
+    // token in the contract is read as an event kind.
+    let silent: Vec<String> = [
+        onejudge::CompactionStatus::UnderThreshold,
+        onejudge::CompactionStatus::UnknownSize,
+    ]
+    .into_iter()
+    .map(|status| {
+        let spelled = serde_json::to_value(status).expect("serializes");
+        spelled.as_str().expect("a word").to_string()
+    })
+    .collect();
+    assert!(
+        bullet.contains(&format!(
+            "a side onejudge reports {} or {} publishes nothing",
+            silent[0], silent[1]
+        )),
+        "the statuses that publish nothing are not named so"
     );
 }
 
@@ -2458,6 +2619,10 @@ fn the_documented_graph_round_trips_through_the_config_schema() {
                 addressee: oneagentgraph::note::Addressee::Supervisor,
                 text: "Write the progress report now.".to_string(),
             }],
+            idle_compact: Some(onejudge::IdleCompact {
+                agent_above_tokens: std::num::NonZeroU64::new(200_000),
+                supervisor_above_tokens: std::num::NonZeroU64::new(400_000),
+            }),
             background: Some(false),
             deps: Vec::new(),
         }
@@ -2979,6 +3144,7 @@ fn drop_what_postdates_the_schedule(graph: &mut GraphConfig) {
                 member.dir = None;
                 member.schedule = None;
                 member.scheduled_notes.clear();
+                member.idle_compact = None;
             }
         }
     }
@@ -3505,6 +3671,10 @@ fn the_two_member_kinds_accept_the_same_settings_up_to_the_named_exceptions() {
             "scheduled_notes",
             "a scheduled note is held for a turn's end, and holding a note for a turn's end \
              needs a conversation",
+        ),
+        (
+            "idle_compact",
+            "it compacts the sides of a conversation, which a single-sided member does not have",
         ),
     ]);
 

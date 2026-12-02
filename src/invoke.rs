@@ -374,6 +374,9 @@ fn onejudge(
         user.insert("max_turns".into(), Value::Number(cap.into()));
         map.insert("user".into(), Value::Object(user));
     }
+    if let Some(thresholds) = member.idle_compact {
+        idle_compact_over(map, thresholds);
+    }
 
     let config_path = context.scratch.join(ONEJUDGE_CONFIG_FILE);
     let rendered = crate::yaml::to_string(&effective).map_err(|err| {
@@ -413,6 +416,31 @@ fn onejudge(
         env: Vec::new(),
         refs: resolver.inventory(),
     })
+}
+
+/// Write a member's `idle_compact` over the effective config's own, one key at a
+/// time: each threshold the member sets replaces the base's or persona's for that
+/// side, and each it leaves unset keeps theirs.
+///
+/// A top-level `idle_compact` that is not a mapping is left as written, so
+/// onejudge refuses the document by its own rule rather than this crate quietly
+/// replacing what an operator wrote.
+fn idle_compact_over(
+    config: &mut serde_json::Map<String, Value>,
+    thresholds: onejudge::IdleCompact,
+) {
+    let Ok(Value::Object(set)) = serde_json::to_value(thresholds) else {
+        return;
+    };
+    let block = config
+        .entry("idle_compact")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if block.is_null() {
+        *block = Value::Object(serde_json::Map::new());
+    }
+    if let Value::Object(block) = block {
+        block.extend(set);
+    }
 }
 
 /// Everything a two-party member's verdict is judged against, gathered the way
