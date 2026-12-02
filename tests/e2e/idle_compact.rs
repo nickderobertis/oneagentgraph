@@ -115,6 +115,29 @@ impl Journey {
         journey
     }
 
+    /// Rewrite the graph through `edit`, as a parsed document.
+    fn edit_graph(&self, edit: impl FnOnce(&mut Value)) {
+        let mut document: Value =
+            oneagentgraph::yaml::from_str(&self.workspace.read("graph.yaml")).expect("YAML");
+        edit(&mut document);
+        self.workspace
+            .graph(&oneagentgraph::yaml::to_string(&document).expect("the graph serializes"));
+    }
+
+    /// What `oneagentgraph render` makes of the run's stored stream.
+    fn rendered(&self) -> String {
+        let stored = self
+            .workspace
+            .state()
+            .join(self.run_id())
+            .join(oneagentgraph::run::EVENTS_FILE);
+        let rendered = self
+            .workspace
+            .run(&["render", &stored.display().to_string()]);
+        rendered.expect_code(0);
+        rendered.stdout
+    }
+
     /// The environment every run is given beside `env`.
     fn environment(&self, env: &[(&str, &str)]) -> Vec<(String, String)> {
         let at = |name: &str| self.workspace.at(name).display().to_string();
@@ -418,11 +441,44 @@ fn both_sides_over_their_thresholds_are_compacted_in_the_first_hold_and_resumed_
     }
 }
 
+/// The monitor's shape: a command judge, and an agent threshold alone. Its
+/// `every` is long, so the outcome is on the stream while the hold still
+/// waits — published as the compaction finishes, not when the hold ends — and
+/// a trigger then opens the next turn.
 #[test]
 fn a_command_judged_monitor_compacts_its_agent_side_alone() {
-    let journey = Journey::new(Judge::Command, 2, 1, &agent_only(4000), "");
-    let run = journey.run(TASK, &[]);
+    let journey = Journey::new(Judge::Command, 2, 600, &agent_only(4000), "");
+    let child = journey.spawn(TASK, &[]);
+    until("the compaction to be published during the hold", || {
+        let events = stream(&journey.workspace);
+        !of(&events, "conversation-compacted", "worker").is_empty()
+            && turns_of(&events, "worker", "assistant", "turn-started").len() == 1
+    });
+    journey
+        .workspace
+        .run(&["trigger", &journey.run_id(), "worker"])
+        .expect_code(0);
+    let (code, stderr) = exit_of(child);
+    assert_eq!(code, Some(1), "{stderr}");
+    let run = Run {
+        code: 1,
+        stdout: std::fs::read_to_string(
+            journey
+                .workspace
+                .state()
+                .join(journey.run_id())
+                .join(oneagentgraph::run::EVENTS_FILE),
+        )
+        .expect("the stored stream"),
+        stderr,
+    };
     settled_as_without(&journey, &run, 2);
+    let rendered = journey.rendered();
+    assert!(
+        rendered.lines().any(|line| line
+            .ends_with(" worker conversation-compacted agent compacted (5000 -> 500 tokens)")),
+        "{rendered}"
+    );
 
     let agent = journey.turns("agent");
     let token = agent[0]["token"].as_str().expect("a token");
@@ -500,6 +556,13 @@ fn a_refused_compaction_is_reported_failed_and_the_conversation_goes_on() {
         .is_empty());
     let first = journey.turns("agent")[0]["token"].clone();
     second_agent_turn_resumed(&journey, first.as_str().expect("a token"));
+    let rendered = journey.rendered();
+    assert!(
+        rendered.lines().any(
+            |line| line.contains(" worker conversation-compacted agent failed (5000 tokens): ")
+        ),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -513,6 +576,45 @@ fn an_unreadable_conversation_is_reported_unread_and_the_conversation_goes_on() 
     assert!(journey.compacted().is_empty());
     let first = journey.turns("agent")[0]["token"].clone();
     second_agent_turn_resumed(&journey, first.as_str().expect("a token"));
+}
+
+/// A conversation whose size cannot be read is never compacted blind, and the
+/// ordinary pause it is publishes nothing.
+#[test]
+fn a_conversation_of_unknown_size_is_left_as_it_is_and_publishes_nothing() {
+    let journey = Journey::new(Judge::Command, 2, 1, &agent_only(4000), "");
+    let run = journey.run(TASK, &[("FAKE_HARNESS_CONTEXT_TOKENS", "none")]);
+    settled_as_without(&journey, &run, 2);
+    assert!(
+        journey
+            .idle_verbs()
+            .iter()
+            .any(|verb| verb.starts_with("session context")),
+        "the size was never asked for: {:?}",
+        journey.verbs()
+    );
+    assert!(journey.compacted().is_empty());
+    assert!(compactions(&run.events()).is_empty(), "{}", run.stdout);
+}
+
+/// `conversation-compacted` goes through the graph's ordinary event filter: a
+/// graph excluding it compacts all the same and publishes none.
+#[test]
+fn the_graph_event_filter_holds_conversation_compacted_back_like_any_kind() {
+    let journey = Journey::new(Judge::Command, 2, 1, &agent_only(4000), "");
+    journey.edit_graph(|document| {
+        document["events"] =
+            serde_json::json!({"filter": {"exclude": [{"kind": "conversation-compacted"}]}});
+    });
+    let run = journey.run(TASK, &[]);
+    settled_as_without(&journey, &run, 2);
+    assert_eq!(
+        journey.compacted().len(),
+        1,
+        "{:?}",
+        journey.conversations()
+    );
+    assert!(compactions(&run.events()).is_empty(), "{}", run.stdout);
 }
 
 #[test]
@@ -724,6 +826,67 @@ fn a_stop_or_cancel_during_a_compaction_cancels_it_and_ends_the_member_as_at_any
         assert_eq!(context["status"], "resumable", "{context}");
         assert_eq!(context["token"], original, "{member:?}: {context}");
     }
+}
+
+/// A background member whose run goes quiescent while its compaction is held
+/// open is ended as quiescence ends it at any hold — settled — with the
+/// compaction cancelled and reported so, and nothing it started left running.
+#[test]
+fn quiescence_during_a_compaction_cancels_it_and_settles_the_member() {
+    let journey = Journey::new(Judge::Command, 3, 600, &agent_only(4000), "");
+    let release = journey.workspace.at("anchor-release");
+    let anchor_task = format!(
+        "fake:complete-now hold the run open. fake:hold={}",
+        release.display()
+    );
+    journey.edit_graph(|document| {
+        let members = document["members"].as_object_mut().expect("members");
+        members["worker"]
+            .as_object_mut()
+            .expect("the worker")
+            .remove("background");
+        members.insert(
+            "anchor".into(),
+            serde_json::json!({
+                "kind": "oneharness",
+                "oneharness_config": "./oneharness.toml",
+                "task": anchor_task,
+            }),
+        );
+    });
+    let gate = Gate::in_(&journey);
+    let held = gate.env();
+    let child = journey.spawn(TASK, &[("FAKE_HARNESS_COMPACT_HOLD", &held)]);
+    gate.until_held();
+    let scratch = journey.scratch();
+    std::fs::write(&release, "release").expect("release the anchor");
+    let (code, stderr) = exit_of(child);
+    assert_eq!(code, Some(0), "{stderr}");
+
+    let events = stream(&journey.workspace);
+    assert_eq!(
+        of(&events, "member-settled", "worker").len(),
+        1,
+        "{events:?}"
+    );
+    assert!(
+        of(&events, "member-died", "worker").is_empty(),
+        "{events:?}"
+    );
+    assert_eq!(journey.workspace.record()["members"]["worker"], "settled");
+    assert_eq!(
+        turns_of(&events, "worker", "assistant", "turn-started").len(),
+        1,
+        "a turn opened after the run went quiescent"
+    );
+    let compacted = compactions(&events);
+    assert_eq!(compacted.len(), 1, "{events:?}");
+    assert_eq!(compacted[0]["status"], "cancelled");
+    assert_eq!(compacted[0]["side"], "agent");
+    assert!(
+        oneagentgraph::scratch::stamped_for(&scratch).is_empty(),
+        "a process stamped for the member outlived it"
+    );
 }
 
 /// The heartbeat rule condemning a member while its compaction is held open:

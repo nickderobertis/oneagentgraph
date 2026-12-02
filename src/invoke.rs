@@ -422,9 +422,8 @@ fn onejudge(
 /// time: each threshold the member sets replaces the base's or persona's for that
 /// side, and each it leaves unset keeps theirs.
 ///
-/// A top-level `idle_compact` that is not a mapping is left as written, so
-/// onejudge refuses the document by its own rule rather than this crate quietly
-/// replacing what an operator wrote.
+/// Where the base and persona name no thresholds — no key, an empty one, or
+/// anything that is not a mapping — the member's are the whole block.
 fn idle_compact_over(
     config: &mut serde_json::Map<String, Value>,
     thresholds: onejudge::IdleCompact,
@@ -432,14 +431,11 @@ fn idle_compact_over(
     let Ok(Value::Object(set)) = serde_json::to_value(thresholds) else {
         return;
     };
-    let block = config
-        .entry("idle_compact")
-        .or_insert_with(|| Value::Object(serde_json::Map::new()));
-    if block.is_null() {
-        *block = Value::Object(serde_json::Map::new());
-    }
-    if let Value::Object(block) = block {
-        block.extend(set);
+    match config.get_mut("idle_compact") {
+        Some(Value::Object(block)) => block.extend(set),
+        _ => {
+            config.insert("idle_compact".into(), Value::Object(set));
+        }
     }
 }
 
@@ -1548,6 +1544,56 @@ mod tests {
         )
         .expect("base");
         dir
+    }
+
+    /// A member's `idle_compact` reaches the effective onejudge config key by
+    /// key over the base's, and is the whole block where the base wrote an
+    /// empty one; onejudge reads the result back as the thresholds meant.
+    #[test]
+    fn a_members_idle_compact_is_merged_over_the_bases_side_by_side() {
+        for (base_block, merged) in [
+            (
+                "idle_compact:\n  agent_above_tokens: 9000\n  supervisor_above_tokens: 4000\n",
+                (4000, Some(4000)),
+            ),
+            ("idle_compact:\n", (4000, None)),
+            ("", (4000, None)),
+        ] {
+            let dir = workspace();
+            let base = std::fs::read_to_string(dir.path().join("base.yaml")).expect("base");
+            std::fs::write(dir.path().join("base.yaml"), format!("{base}{base_block}"))
+                .expect("base");
+            let scratch = dir.path().join("scratch");
+            let member: Member = crate::yaml::from_str(concat!(
+                "kind: onejudge\nbase_config: ./base.yaml\nmode: bypass\n",
+                "agent: {oneharness_config: ./oneharness.toml}\n",
+                "judge: {oneharness_config: ./oneharness.toml}\n",
+                "schedule: {every: 60}\n",
+                "idle_compact: {agent_above_tokens: 4000}\n",
+            ))
+            .expect("a member");
+            build(
+                &member,
+                &context(dir.path(), &scratch),
+                &mut Resolver::new(),
+            )
+            .expect("built");
+            let effective: Value = crate::yaml::from_str(
+                &std::fs::read_to_string(scratch.join(ONEJUDGE_CONFIG_FILE)).expect("config"),
+            )
+            .expect("the effective config is YAML");
+            let read: onejudge::IdleCompact =
+                serde_json::from_value(effective["idle_compact"].clone())
+                    .unwrap_or_else(|err| panic!("{base_block:?}: onejudge refused it: {err}"));
+            assert_eq!(
+                (
+                    read.agent_above_tokens.map(u64::from),
+                    read.supervisor_above_tokens.map(u64::from)
+                ),
+                (Some(merged.0), merged.1),
+                "{base_block:?}"
+            );
+        }
     }
 
     /// A [`Context`] over `dir`, under the schema this build writes.

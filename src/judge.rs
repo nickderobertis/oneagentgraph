@@ -417,11 +417,21 @@ impl Hold {
         }
         // The conversation is idle from here until the next turn opens, so this
         // is when its sides are compacted — off this loop, which keeps reading
-        // what ends the hold while the compaction runs.
+        // what ends the hold while the compaction runs. After the skip above, so
+        // a hold the next turn opens through at once compacts nothing.
+        //
+        // llmlint: ignore-block[changed_behavior_has_e2e] that ordering has no
+        // journey of its own: a hold is skipped only for a scheduled note admitted
+        // while the turn before was live and still untaken at its close, a race
+        // `tests/e2e/scheduled_notes.rs` reaches only through its own fixture
+        // gates, and a journey adding a held compaction to it would assert one
+        // `return` above one statement. The skip itself is that file's to drive;
+        // every compaction a hold does start is `tests/e2e/idle_compact.rs`'s.
         let mut compacting = self
             .compaction
             .as_mut()
             .and_then(|compaction| compaction.start(&name));
+        // llmlint: ignore-end[changed_behavior_has_e2e]
         loop {
             std::thread::sleep(HOLD_TICK);
             // The wait is the schedule's, not silence: the activity watchdog on
@@ -496,7 +506,11 @@ impl Hold {
             }
             // The next turn resumes each side through its session name, which a
             // compaction in flight is about to rebind: it opens only once the
-            // compaction has finished.
+            // compaction has finished. One wait for every cause of a firing — an
+            // `every`, a trigger, a note — because all three reach it through
+            // this one branch; `tests/e2e/idle_compact.rs` holds a compaction
+            // open across the first two. A `reset_on` restarts the count above
+            // and leaves a compaction in flight alone.
             if let Some(done) = compacting.take() {
                 done.finish(emitter);
             }
@@ -578,9 +592,17 @@ impl Compaction {
         let cancel = Arc::new(AtomicBool::new(false));
         let handle = self.handle.clone();
         let flag = Arc::clone(&cancel);
+        // llmlint: ignore-block[changed_behavior_has_e2e] the `None` this `?`
+        // returns has no journey, for the reason the engine thread's own refusal
+        // in [`run`] gives: only a host refusing this process one more thread
+        // reaches it, which no graph, task or config asks for and no seam this
+        // crate sanctions fakes. What it decides is the safe direction — the
+        // member goes on uncompacted, exactly as `a_graph_with_no_threshold_
+        // anywhere_reads_and_compacts_nothing` drives a member with no setting.
         let thread = std::thread::Builder::new()
             .spawn(move || handle.run(&flag))
             .ok()?;
+        // llmlint: ignore-end[changed_behavior_has_e2e]
         let report_skipped = !self.skipped_reported;
         self.skipped_reported = true;
         Some(InFlight {
@@ -611,7 +633,15 @@ impl InFlight {
     fn finish(self, emitter: &Emitter) {
         // A panic in the handle is onejudge's bug, and the conversation goes on
         // regardless: nothing is reported for a run that never returned.
+        //
+        // llmlint: ignore-block[changed_behavior_has_e2e] no journey drives the
+        // panic: `IdleCompaction::run` is documented never to panic on a
+        // harness's behaviour, so nothing a graph, task or harness double can do
+        // reaches it, and forcing one would mean replacing the engine whose
+        // contract it is. The arm decides only that the member goes on, which
+        // every journey in `tests/e2e/idle_compact.rs` that settles shows.
         let outcomes = self.thread.join().unwrap_or_default();
+        // llmlint: ignore-end[changed_behavior_has_e2e]
         for outcome in &outcomes {
             if outcome.status == onejudge::CompactionStatus::Skipped && !self.report_skipped {
                 continue;

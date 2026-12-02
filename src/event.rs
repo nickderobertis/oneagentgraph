@@ -1487,18 +1487,40 @@ impl ConversationCompacted {
     }
 }
 
-/// [`ConversationCompacted::side`]'s schema: onejudge's spelling of its sides.
-fn compaction_side_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({"type": "string", "enum": ["agent", "supervisor"]})
+/// Every side onejudge reports. The match is exhaustive, so a side onejudge
+/// adds fails to compile here rather than going missing from the schema.
+const COMPACTION_SIDES: [onejudge::CompactionSide; 2] = {
+    const fn every(side: onejudge::CompactionSide) {
+        match side {
+            onejudge::CompactionSide::Agent | onejudge::CompactionSide::Supervisor => {}
+        }
+    }
+    every(onejudge::CompactionSide::Agent);
+    [
+        onejudge::CompactionSide::Agent,
+        onejudge::CompactionSide::Supervisor,
+    ]
+};
+
+/// A string schema whose values are `words` as onejudge's serde spells them,
+/// so this crate restates no spelling of its own.
+fn spelled_as_onejudge_does<T: Serialize>(words: &[T]) -> schemars::Schema {
+    let spelled: Vec<Value> = words
+        .iter()
+        .filter_map(|word| serde_json::to_value(word).ok())
+        .collect();
+    schemars::json_schema!({"type": "string", "enum": spelled})
 }
 
-/// [`ConversationCompacted::status`]'s schema: onejudge's spelling of the
-/// statuses [`ConversationCompacted::PUBLISHED`] names.
+/// [`ConversationCompacted::side`]'s schema: every side onejudge reports.
+fn compaction_side_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    spelled_as_onejudge_does(&COMPACTION_SIDES)
+}
+
+/// [`ConversationCompacted::status`]'s schema: the statuses
+/// [`ConversationCompacted::PUBLISHED`] names.
 fn compaction_status_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({
-        "type": "string",
-        "enum": ["compacted", "failed", "cancelled", "unread", "skipped"],
-    })
+    spelled_as_onejudge_does(&ConversationCompacted::PUBLISHED)
 }
 
 /// Which side of a two-party conversation an event came from.
@@ -2471,6 +2493,50 @@ mod tests {
                 !ids.contains(&shared.to_owned()),
                 "{shared} is `onepipeline`'s to publish, not this crate's"
             );
+        }
+    }
+
+    /// `conversation-compacted`'s schema names exactly what this build publishes,
+    /// in onejudge's own spelling: every side, and the published statuses and no
+    /// other — a side under its threshold is not an event.
+    #[test]
+    fn the_compaction_schema_spells_what_is_published_as_onejudge_does() {
+        let schema = serde_json::to_value(schemars::schema_for!(ConversationCompacted))
+            .expect("a schema serializes");
+        let words = |field: &str| -> Vec<String> {
+            schema["properties"][field]["enum"]
+                .as_array()
+                .unwrap_or_else(|| panic!("`{field}` is an enum: {schema}"))
+                .iter()
+                .map(|word| word.as_str().expect("a word").to_string())
+                .collect()
+        };
+        assert_eq!(words("side"), ["agent", "supervisor"]);
+        assert_eq!(
+            words("status"),
+            ["compacted", "failed", "cancelled", "unread", "skipped"]
+        );
+        let outcome = |status| onejudge::SideCompaction {
+            side: onejudge::CompactionSide::Agent,
+            judge: None,
+            session: Some("s".into()),
+            threshold: Some(1),
+            status,
+            context_tokens: Some(2),
+            context_tokens_after: None,
+            reason: None,
+        };
+        for status in ConversationCompacted::PUBLISHED {
+            let event = ConversationCompacted::published("worker", &outcome(status))
+                .expect("a published status is an event");
+            assert_eq!(event.status, status);
+            assert_eq!(event.context_tokens, Some(2));
+        }
+        for silent in [
+            onejudge::CompactionStatus::UnderThreshold,
+            onejudge::CompactionStatus::UnknownSize,
+        ] {
+            assert!(ConversationCompacted::published("worker", &outcome(silent)).is_none());
         }
     }
 
