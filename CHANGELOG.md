@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0](https://github.com/nickderobertis/oneagentgraph/compare/v0.14.1...v0.15.0) - 2026-12-02
+
+### Added
+
+- *(schedule)* [**breaking**] compact a paused two-party member's conversation on either side through onejudge ([#307](https://github.com/nickderobertis/oneagentgraph/pull/307))
+
 ## [0.14.1](https://github.com/nickderobertis/oneagentgraph/compare/v0.14.0...v0.14.1) - 2026-12-02
 
 ### Added
