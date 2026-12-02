@@ -35,7 +35,7 @@
 //!   the ones they gained: `note-admitted` and `note-withdrawn` at `@2`, and
 //!   `cron-fired` and `cron-reset` at `@1`. A payload naming no scheduled note
 //!   and no cause is byte for byte what it always was.
-//! * `graph.v4.yaml` … `graph.v11.yaml` — the graph config
+//! * `graph.v4.yaml` … `graph.v12.yaml` — the graph config
 //!   schema, which is versioned for the same reason and read on the *other* side
 //!   of the same promise: this build does not write these, an author does, and a
 //!   document written against an older schema has to keep meaning what it said.
@@ -44,8 +44,9 @@
 //!   member's own pre-turn views in version 7, each member's own say over
 //!   whether it holds the run open in version 8, a two-party member's own
 //!   `dir` and `schedule` in version 9, and its onejudge `judge_settings` and
-//!   each judge's own `settings` in version 10, and a two-party member's
-//!   `scheduled_notes` and every clock's `reset_on` in version 11.
+//!   each judge's own `settings` in version 10, a two-party member's
+//!   `scheduled_notes` and every clock's `reset_on` in version 11, and a paced
+//!   two-party member's `idle_compact` in version 12.
 //!
 //!   One key left every one of them at once, by removal rather than by a
 //!   version: a schedule's `resettable`, which `reset_on` replaced. These
@@ -71,9 +72,9 @@ use std::collections::BTreeMap;
 use oneagentgraph::config::{
     AgentSide, ConfigRef, Events, GraphConfig, JudgeHarness, JudgeSide, Member, OneharnessMember,
     OnejudgeMember, PreTurn, Schedule, ScheduledNote, FIRST_BACKGROUND_VERSION,
-    FIRST_EVENT_FILTER_VERSION, FIRST_JUDGE_SETTINGS_VERSION, FIRST_PERSONA_CATALOG_VERSION,
-    FIRST_PRE_TURN_VERSION, FIRST_SCHEDULED_NOTE_VERSION, FIRST_TWO_PARTY_JOB_VERSION,
-    SCHEMA_VERSION,
+    FIRST_EVENT_FILTER_VERSION, FIRST_IDLE_COMPACT_VERSION, FIRST_JUDGE_SETTINGS_VERSION,
+    FIRST_PERSONA_CATALOG_VERSION, FIRST_PRE_TURN_VERSION, FIRST_SCHEDULED_NOTE_VERSION,
+    FIRST_TWO_PARTY_JOB_VERSION, SCHEMA_VERSION,
 };
 use oneagentgraph::control::{Address, Record as ControlRecord, Turn, CONTROL_SCHEMA_VERSION};
 use oneagentgraph::event::{
@@ -101,7 +102,8 @@ use oneagentgraph::run::{MemberOutcome, Record, RunId, RECORD_FILE, RECORD_SCHEM
 /// run open, the observer shape this version exists for; and the onejudge
 /// settings version 10 added, at both levels — the member's `judge_settings`
 /// and its judge's own `settings`; and the scheduled note and the `reset_on`
-/// version 11 added — on the note and on the paced conversation's schedule.
+/// version 11 added — on the note and on the paced conversation's schedule;
+/// and the paced conversation's `idle_compact` version 12 added, on both sides.
 fn golden_graph() -> GraphConfig {
     GraphConfig {
         version: SCHEMA_VERSION,
@@ -193,6 +195,10 @@ fn golden_graph() -> GraphConfig {
                         addressee: Addressee::Supervisor,
                         text: "Write the progress report now.".into(),
                     }],
+                    idle_compact: Some(onejudge::IdleCompact {
+                        agent_above_tokens: std::num::NonZeroU64::new(200_000),
+                        supervisor_above_tokens: std::num::NonZeroU64::new(400_000),
+                    }),
                     background: Some(false),
                     deps: Vec::new(),
                 }),
@@ -218,7 +224,7 @@ fn surfaced() -> EventFilter {
 /// back to the same graph, and validates as a runnable one.
 #[test]
 fn the_current_graph_golden_is_exactly_what_this_build_reads_and_writes() {
-    let golden = include_str!("golden/graph.v11.yaml");
+    let golden = include_str!("golden/graph.v12.yaml");
     let written = oneagentgraph::yaml::to_string(&golden_graph()).expect("a graph serializes");
     assert_eq!(
         written, golden,
@@ -306,6 +312,12 @@ fn the_current_graph_golden_is_exactly_what_this_build_reads_and_writes() {
     assert_eq!(worker.scheduled_notes[0].id, "progress-report");
     assert_eq!(worker.scheduled_notes[0].reset_on, Some(surfaced()));
     assert_eq!(pace.reset_on, Some(surfaced()));
+
+    // The idle compaction this version added, read back at both sides: a
+    // threshold that survived the trip as absent is a side never compacted.
+    let idle = worker.idle_compact.expect("the golden's worker compacts");
+    assert_eq!(idle.agent_above_tokens.map(u64::from), Some(200_000));
+    assert_eq!(idle.supervisor_above_tokens.map(u64::from), Some(400_000));
 }
 
 /// Every graph golden, written as it was before `resettable` was removed — the
@@ -323,6 +335,7 @@ fn a_golden_still_declaring_resettable_is_refused_naming_reset_on() {
         include_str!("golden/graph.v9.yaml"),
         include_str!("golden/graph.v10.yaml"),
         include_str!("golden/graph.v11.yaml"),
+        include_str!("golden/graph.v12.yaml"),
     ];
     for golden in goldens {
         let declared = "      start_after: 1800\n";
@@ -337,6 +350,35 @@ fn a_golden_still_declaring_resettable_is_refused_naming_reset_on() {
             "{error}"
         );
     }
+}
+
+/// A graph written against the schema before idle compaction reads unchanged,
+/// gains no `idle_compact` when written back — a document that names none runs
+/// exactly as it did — and is refused by the field's name if it names one anyway.
+#[test]
+fn a_version_eleven_graph_still_reads_and_is_refused_the_idle_compact_it_predates() {
+    let golden = include_str!("golden/graph.v11.yaml");
+    let graph: GraphConfig =
+        oneagentgraph::yaml::from_str(golden).expect("a version 11 graph still reads");
+    assert_eq!(graph.version, FIRST_IDLE_COMPACT_VERSION - 1);
+    oneagentgraph::config::validate(&graph).expect("a version 11 graph still validates");
+    let written = oneagentgraph::yaml::to_string(&graph).expect("a graph serializes");
+    assert_eq!(written, golden, "a version 11 document did not round-trip");
+
+    let asking: GraphConfig = oneagentgraph::yaml::from_str(&golden.replace(
+        "    background: false\n",
+        "    idle_compact: {agent_above_tokens: 200000}\n    background: false\n",
+    ))
+    .expect("it still parses");
+    let error = oneagentgraph::config::validate(&asking)
+        .expect_err("the field postdates the schema this document declares");
+    assert!(
+        error.to_string().contains("`idle_compact`")
+            && error.to_string().contains(&format!(
+                "requires graph schema version {FIRST_IDLE_COMPACT_VERSION}"
+            )),
+        "{error}"
+    );
 }
 
 /// A graph written against the schema before scheduled notes and `reset_on`

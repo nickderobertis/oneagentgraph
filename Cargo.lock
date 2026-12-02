@@ -1374,9 +1374,9 @@ dependencies = [
 
 [[package]]
 name = "onejudge"
-version = "0.24.1"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "499c126cb996c1ba41a84f8df7b96cf2cf73ec8d118ce8d6d72f303027502221"
+checksum = "66045d931a3c22b55158b4eb81bc23f15701bd57e63e7c8e3a7163c5ab6f44d5"
 dependencies = [
  "clap",
  "oneharness-core",

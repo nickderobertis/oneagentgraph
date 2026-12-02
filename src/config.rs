@@ -276,6 +276,20 @@ pub struct OnejudgeMember {
     /// version [`FIRST_SCHEDULED_NOTE_VERSION`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scheduled_notes: Vec<ScheduledNote>,
+    /// The per-side token thresholds above which this paced conversation's
+    /// sides are compacted while it is held between turns.
+    ///
+    /// The type is onejudge's own, so its keys, a zero threshold and an unknown
+    /// key are refused by onejudge's deserialization rather than by a copy of
+    /// the rule here. [`crate::invoke`] writes it over the top-level
+    /// `idle_compact` of the effective onejudge config, key by key, so a side it
+    /// leaves unset keeps what the base config or persona says. Which session
+    /// each side is and how it is compacted are onejudge's; when is
+    /// [`crate::judge`]'s hold. Only a member with a `schedule` is ever held, so
+    /// only one may carry it. Requires graph schema version
+    /// [`FIRST_IDLE_COMPACT_VERSION`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_compact: Option<onejudge::IdleCompact>,
     /// Whether this member holds the run open. Absent is decided by the schedule.
     ///
     /// Read through [`GraphConfig::is_background`], because what its absence
@@ -832,7 +846,7 @@ pub const MAX_PRE_TURN_COMMANDS: usize = 4;
 pub const FIRST_SCHEMA_VERSION: u32 = 1;
 
 /// The latest graph schema version this crate reads and writes in examples.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// onejudge settings a graph passes through untouched: top-level keys, each
 /// with any value, merged verbatim into what this crate composes.
@@ -1020,6 +1034,14 @@ pub const FIRST_JUDGE_SETTINGS_VERSION: u32 = 10;
 /// document naming neither runs exactly as it did, so what the gate buys is that
 /// a document *using* one says which schema it was written against.
 pub const FIRST_SCHEDULED_NOTE_VERSION: u32 = 11;
+
+/// The first graph schema version in which a two-party member may carry
+/// [`idle_compact`](OnejudgeMember::idle_compact).
+///
+/// A gate on the *field*, the way [`FIRST_SCHEDULED_NOTE_VERSION`] is one: a
+/// document naming none runs exactly as it did, so what the gate buys is that a
+/// document *using* it says which schema it was written against.
+pub const FIRST_IDLE_COMPACT_VERSION: u32 = 12;
 
 /// Whether `name` is one a member may have.
 ///
@@ -1311,6 +1333,7 @@ pub fn validate(graph: &GraphConfig) -> Result<(), crate::error::Error> {
                     schedule_spans(name, schedule, graph.version)?;
                 }
                 scheduled_notes(name, &member.scheduled_notes, graph.version)?;
+                idle_compact(name, member, graph.version)?;
             }
             Member::Oneharness(member) => {
                 // A member's own job, gated the way `deps` is: a document that
@@ -1449,6 +1472,40 @@ fn reset_filter(filter: &EventFilter) -> Result<(), String> {
         );
     }
     filter.validate()
+}
+
+/// What a member's [`idle_compact`](OnejudgeMember::idle_compact) has to be:
+/// declared under a schema that has it, and on a member that is ever held.
+///
+/// The thresholds themselves are onejudge's type and were refused, if they had
+/// to be, when the document was read.
+///
+/// # Errors
+///
+/// [`crate::error::Error::InvalidConfig`] naming the member and the field.
+fn idle_compact(
+    name: &str,
+    member: &OnejudgeMember,
+    schema: u32,
+) -> Result<(), crate::error::Error> {
+    use crate::error::Error;
+    if member.idle_compact.is_none() {
+        return Ok(());
+    }
+    if schema < FIRST_IDLE_COMPACT_VERSION {
+        return Err(Error::InvalidConfig(format!(
+            "member {name:?} uses onejudge `idle_compact`, which requires graph schema version \
+             {FIRST_IDLE_COMPACT_VERSION}"
+        )));
+    }
+    if member.schedule.is_none() {
+        return Err(Error::InvalidConfig(format!(
+            "member {name:?}: `idle_compact` compacts a conversation while it is held between \
+             turns, and a member with no `schedule` is never held — give it a `schedule` or \
+             drop `idle_compact`"
+        )));
+    }
+    Ok(())
 }
 
 /// Everything a member's [`scheduled_notes`](OnejudgeMember::scheduled_notes)
