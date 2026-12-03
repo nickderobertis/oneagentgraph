@@ -38,7 +38,7 @@ use oneagentgraph::liveness::{
     BACKGROUND_ENV, DEFAULT_HEARTBEAT_TIMEOUT, DEFAULT_STALL_TIMEOUT, HEARTBEAT_TIMEOUT_ENV,
     OWNER_LOCK_FILE, STALL_TIMEOUT_ENV,
 };
-use oneagentgraph::run::{RunId, Started};
+use oneagentgraph::run::{CancelMode, RunId, Started};
 use oneagentgraph::scratch::WORKING_PERCENT_OF_A_CORE;
 use oneagentgraph::sweep::{
     families, Document, DOCUMENT_SCHEMA_VERSION, RUNS_FAMILY, TEMP_FAMILY, VERB,
@@ -3896,7 +3896,7 @@ fn the_documented_cli_names_every_command_the_binary_accepts() {
         "--compact-above-tokens",
         "--output",
         "--detach",
-        "--kill",
+        "--mode",
         "--dry-run",
         "--min-age-hours",
         "--format",
@@ -3906,6 +3906,65 @@ fn the_documented_cli_names_every_command_the_binary_accepts() {
         assert!(
             usage.contains(flag),
             "the contract's CLI block no longer documents `{flag}`"
+        );
+    }
+}
+
+/// `cancel --mode` names exactly `CancelMode`'s variants in lower case, each
+/// mapped to its namesake, and the contract states the enum, the signal file
+/// each mode writes, and the deprecated `--kill`.
+#[test]
+fn the_documented_cancel_modes_are_the_library_modes_the_flag_maps_to() {
+    use clap::ValueEnum as _;
+    use oneagentgraph::cli::CancelModeArg;
+
+    let declared = fenced_block("rust cancel");
+    assert!(declared.contains("pub enum CancelMode { Stop, Kill, Finish }"));
+    assert!(declared.contains(
+        "pub fn cancel(root: &Path, run_id: &RunId, scope: &CancelScope, mode: CancelMode) -> \
+         Result<usize, Error>;"
+    ));
+
+    // Exhaustive, so a mode added to the library and not here fails to compile
+    // rather than going undocumented.
+    let spelled = |mode: CancelMode| match mode {
+        CancelMode::Stop => "stop",
+        CancelMode::Kill => "kill",
+        CancelMode::Finish => "finish",
+    };
+    let values: Vec<String> = CancelModeArg::value_variants()
+        .iter()
+        .map(|arg| {
+            let name = arg
+                .to_possible_value()
+                .expect("a visible value")
+                .get_name()
+                .to_string();
+            assert_eq!(spelled(CancelMode::from(*arg)), name);
+            assert_eq!(CancelModeArg::from(CancelMode::from(*arg)), *arg);
+            name
+        })
+        .collect();
+    assert_eq!(values, ["stop", "kill", "finish"]);
+
+    let usage = fenced_block("");
+    assert!(usage.contains("oneagentgraph cancel RUN [MEMBER] [--mode stop|kill|finish]"));
+    let paragraph = CONTRACT
+        .lines()
+        .find(|line| line.starts_with("**Cancel.**"))
+        .expect("the contract no longer describes cancel");
+    for stated in [
+        "`<run>/signals/stop`",
+        "`<member>.stop`",
+        "`<run>/signals/finish`",
+        "`<member>.finish`",
+        "`cause: cancelled`",
+        "defaulting to `stop`",
+        "**`--kill` is deprecated:**",
+    ] {
+        assert!(
+            paragraph.contains(stated),
+            "the contract no longer states {stated}"
         );
     }
 }

@@ -22,7 +22,7 @@
 // rest on the job object that stands in there for the environment stamp.
 // `src/scratch.rs` documents every one of those mappings, including which
 // direction each differs in. Every other journey runs on all three platforms.
-// Where a verb answers for a rule, the journey drives the verb: `cancel --kill`
+// Where a verb answers for a rule, the journey drives the verb: `cancel --mode kill`
 // reports what it signalled, and `sweep` reports what it kept and why. The
 // journeys that still read `oneagentgraph::scratch` directly do so to *arrange*
 // or *observe* what no verb can — a group holding an orphan, a process table
@@ -1226,7 +1226,7 @@ fn a_sweep_leaves_a_live_run_s_scratch_alone() {
 /// harness reparented to init, still writing into the tree below that directory.
 /// Removing it would destroy live work and leave the harness billing, so the
 /// stamp the kernel fixed at `exec` is proof enough to keep it. Ending it stays
-/// `cancel --kill`'s job; a sweep that killed would be a teardown wearing a
+/// `cancel --mode kill`'s job; a sweep that killed would be a teardown wearing a
 /// report's name.
 #[test]
 fn a_sweep_leaves_scratch_a_live_process_still_names_alone() {
@@ -1352,7 +1352,7 @@ fn stopping_a_graph_ends_a_command_provider_still_reading_its_input() {
     // Always clean up this run before reporting a regression failure.
     if survived {
         workspace
-            .run(&["cancel", &run_id(&workspace.state()), "--kill"])
+            .run(&["cancel", &run_id(&workspace.state()), "--mode", "kill"])
             .expect_code(0);
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1394,7 +1394,7 @@ fn stopping_a_graph_ends_a_command_provider_still_reading_its_input() {
 /// everything below joined by inheritance. In-process, the `oneharness run` for
 /// each side is spawned by the supervisor itself — so unless it hands onejudge
 /// the group, a worker and a judge sit in whatever group the supervisor is in,
-/// and `cancel --kill` has no tree to name. On Windows that is not a degradation
+/// and `cancel --mode kill` has no tree to name. On Windows that is not a degradation
 /// but an absence: membership there *is* the job object, so an ungrouped member
 /// is one nothing can reap.
 ///
@@ -1425,7 +1425,7 @@ fn a_two_party_member_groups_both_sides_of_its_conversation() {
     );
 
     // The group is the member's own scratch, which is exactly the string
-    // `cancel --kill` and the end-of-run reap are given.
+    // `cancel --mode kill` and the end-of-run reap are given.
     let scratch = member_scratch(&workspace.state()).expect("a member scratch");
     let group = scratch.display().to_string();
     for process in &processes {
@@ -1450,7 +1450,7 @@ fn a_two_party_member_groups_both_sides_of_its_conversation() {
     );
 }
 
-/// `cancel RUN --kill`, with no member named, reaps every process stamped for
+/// `cancel RUN --mode kill`, with no member named, reaps every process stamped for
 /// the run — including one stamped for a member below it.
 ///
 /// The whole-run reap is rooted at the run directory rather than a member's, so
@@ -1499,7 +1499,7 @@ fn a_whole_run_cancel_reaps_every_member_stamped_for_it() {
     // process stamped for a member below it rather than only one stamped for
     // the run directory itself.
     let run_id = run_id(&state);
-    let cancelled = workspace.run(&["cancel", &run_id, "--kill"]);
+    let cancelled = workspace.run(&["cancel", &run_id, "--mode", "kill"]);
     cancelled.expect_code(0);
     assert!(
         cancelled.stdout.contains("signalled"),
@@ -1524,7 +1524,7 @@ fn a_whole_run_cancel_reaps_every_member_stamped_for_it() {
     );
 }
 
-/// A member's descendants carry the run's scratch stamp, and `cancel --kill`
+/// A member's descendants carry the run's scratch stamp, and `cancel --mode kill`
 /// reaps exactly those — the evidence the kernel fixes at `exec`, which reaches
 /// a descendant whose parent has already exited.
 #[test]
@@ -1569,7 +1569,7 @@ fn a_cancelled_run_reaps_the_processes_stamped_for_it() {
     assert!(!before.is_empty(), "no process carried the member's stamp");
 
     let run_id = run_id(&state);
-    let cancelled = workspace.run(&["cancel", &run_id, "worker", "--kill"]);
+    let cancelled = workspace.run(&["cancel", &run_id, "worker", "--mode", "kill"]);
     cancelled.expect_code(0);
     assert!(
         cancelled.stdout.contains("signalled"),
@@ -1626,7 +1626,7 @@ fn a_cancelled_run_reaps_a_member_that_published_nothing() {
     let scratch = member_scratch(&state).expect("a member scratch");
 
     let run_id = run_id(&state);
-    let cancelled = workspace.run(&["cancel", &run_id, "--kill"]);
+    let cancelled = workspace.run(&["cancel", &run_id, "--mode", "kill"]);
     cancelled.expect_code(0);
     // The count, not just the word: `0 process(es) signalled` carries it too,
     // and a cancel that found nothing to reap is exactly the failure here.
@@ -1686,7 +1686,7 @@ fn a_cancelled_run_reaps_a_single_sided_members_harness() {
     );
 
     let run_id = run_id(&state);
-    let cancelled = workspace.run(&["cancel", &run_id, "--kill"]);
+    let cancelled = workspace.run(&["cancel", &run_id, "--mode", "kill"]);
     cancelled.expect_code(0);
     assert!(
         cancelled.stdout.contains("signalled") && !cancelled.stdout.contains("0 process(es)"),
@@ -1757,7 +1757,9 @@ fn a_descendant_that_refuses_to_stop_is_killed_anyway() {
     );
 
     let run_id = run_id(&state);
-    workspace.run(&["cancel", &run_id, "--kill"]).expect_code(0);
+    workspace
+        .run(&["cancel", &run_id, "--mode", "kill"])
+        .expect_code(0);
 
     // Nothing here can have shut itself down on the first signal: the turn
     // holding this tree open declined it, so an empty stamp is the `SIGKILL`
@@ -2027,7 +2029,7 @@ fn a_run_killed_outright_does_not_leak_its_member_s_tree() {
 /// the real group beside it still tears down.
 ///
 /// On Windows a scratch directory records the job object its tree belongs to, so
-/// that a second process — an operator's `cancel --kill` — can find it. That
+/// that a second process — an operator's `cancel --mode kill` — can find it. That
 /// record is a file, which makes it external input: read as the name to open,
 /// its content would choose what `TerminateJobObject` is aimed at, and a record
 /// written by anything else would point a cancel at any job object this user can
@@ -2066,7 +2068,7 @@ fn a_forged_group_record_cannot_redirect_a_reap() {
     });
 
     // The forgery: the real group's name, in a directory that has no claim to
-    // it. This is the record `cancel --kill` would read on its way to a reap.
+    // it. This is the record `cancel --mode kill` would read on its way to a reap.
     let stolen =
         std::fs::read_to_string(legitimate.join("owner.job")).expect("the group recorded itself");
     std::fs::write(forged.join("owner.job"), &stolen).expect("plant the forged record");
@@ -2160,7 +2162,9 @@ fn the_documented_defaults_are_what_a_run_supervises_under() {
     std::thread::sleep(SILENT_FOR);
 
     let run_id = run_id(&state);
-    workspace.run(&["cancel", &run_id, "--kill"]).expect_code(0);
+    workspace
+        .run(&["cancel", &run_id, "--mode", "kill"])
+        .expect_code(0);
     let output = member.wait_with_output().expect("the run exits");
     let run = Run {
         code: output.status.code().unwrap_or(-1),

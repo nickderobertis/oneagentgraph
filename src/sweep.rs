@@ -56,7 +56,7 @@
 //!    what the environment stamp exists to reach. Removing the tree it is
 //!    writing into would destroy live work *and* leave the harness billing, so a
 //!    named directory is retained rather than swept — ending it is
-//!    `cancel --kill`'s job, and a sweep that killed on its own would be a
+//!    `cancel --mode kill`'s job, and a sweep that killed on its own would be a
 //!    teardown wearing a report's name.
 
 use std::path::{Path, PathBuf};
@@ -674,7 +674,7 @@ fn judge(path: &Path, mode: Mode, min_age: Duration, now: SystemTime) -> Disposi
     if !live.is_empty() {
         return Disposition::Retained(format!(
             "{} is still named by {} live process(es) started under it; end them with \
-             `oneagentgraph cancel RUN --kill` first",
+             `oneagentgraph cancel RUN --mode kill` first",
             path.display(),
             live.len()
         ));

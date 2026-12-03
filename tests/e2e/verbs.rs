@@ -756,10 +756,10 @@ fn cancel_mode_stop_is_the_default_and_finish_writes_only_its_own_signal() {
     assert_eq!(added(&workspace), ["worker.finish"]);
 }
 
-/// `--kill` beside any `--mode`, and a `--mode` that names no mode, are usage
-/// errors refused before a signal is written.
+/// A `--mode` that names no mode is a usage error refused before a signal is
+/// written.
 #[test]
-fn cancel_refuses_kill_beside_a_mode_and_an_unknown_mode_without_signalling() {
+fn cancel_refuses_an_unknown_mode_without_signalling() {
     let workspace = Workspace::new();
     workspace
         .run_task("fake:complete-now: one run")
@@ -767,18 +767,6 @@ fn cancel_refuses_kill_beside_a_mode_and_an_unknown_mode_without_signalling() {
     let id = run_id(&workspace.state()).expect("a run");
     let before = signals(&workspace, &id);
 
-    for mode in ["stop", "kill", "finish"] {
-        let refused = workspace.run(&["cancel", &id, "--kill", "--mode", mode]);
-        refused.expect_code(2);
-        assert!(
-            refused
-                .stderr
-                .contains("'--kill' cannot be used with '--mode"),
-            "{mode}: {}",
-            refused.stderr
-        );
-        assert!(refused.stdout.is_empty(), "{mode}: {}", refused.stdout);
-    }
     let unknown = workspace.run(&["cancel", &id, "--mode", "pause"]);
     unknown.expect_code(2);
     assert!(
@@ -794,7 +782,9 @@ fn cancel_refuses_kill_beside_a_mode_and_an_unknown_mode_without_signalling() {
 }
 
 /// The deprecated `--kill` still reaps a live run exactly as `--mode kill`
-/// does, and says once, on stderr, to spell it `--mode kill`.
+/// does, and says once, on stderr, to spell it `--mode kill`; beside any
+/// `--mode` it is a usage error refused before a signal is written. The one
+/// journey that spells it, until a later release removes it.
 #[test]
 fn the_deprecated_kill_flag_still_reaps_and_names_mode_kill_in_its_place() {
     let workspace = Workspace::new();
@@ -819,6 +809,26 @@ fn the_deprecated_kill_flag_still_reaps_and_names_mode_kill_in_its_place() {
     let scratch = workspace.state().join(&id).join("members").join("worker");
     let stamped = || oneagentgraph::scratch::stamped_for(&scratch.display().to_string()).len();
     until("the member's harness to be stamped", || stamped() > 0);
+
+    let before = signals(&workspace, &id);
+    for mode in ["stop", "kill", "finish"] {
+        let refused = workspace.run(&["cancel", &id, "--kill", "--mode", mode]);
+        refused.expect_code(2);
+        assert!(
+            refused
+                .stderr
+                .contains("'--kill' cannot be used with '--mode"),
+            "{mode}: {}",
+            refused.stderr
+        );
+        assert!(refused.stdout.is_empty(), "{mode}: {}", refused.stdout);
+    }
+    assert_eq!(
+        signals(&workspace, &id),
+        before,
+        "a refused cancel signalled"
+    );
+    assert!(stamped() > 0, "a refused cancel reaped the live turn");
 
     let killed = workspace.run(&["cancel", &id, "--kill"]);
     killed.expect_code(0);
@@ -2192,11 +2202,11 @@ fn a_cron_member_fires_on_trigger_and_stops_on_cancel() {
     assert!(fired >= 1, "the trigger never fired the member: {stream}");
 }
 
-/// `cancel RUN MEMBER`, with no `--kill`, stops **that member alone** and leaves
+/// `cancel RUN MEMBER`, with no `--mode kill`, stops **that member alone** and leaves
 /// the rest of the run running.
 ///
 /// The pair with the whole-run cancels in `tests/e2e/liveness.rs` is the point,
-/// and this is the half neither of those reaches. Both of those name `--kill`,
+/// and this is the half neither of those reaches. Both of those name `--mode kill`,
 /// which reaps a process tree — an escalation. This is the *ask*: a member-scoped
 /// stop signal the run picks up on its own, with nothing signalled and nothing
 /// killed. A cancel that quietly stopped every member would pass every other
@@ -2303,7 +2313,7 @@ fn a_member_scoped_cancel_stops_that_member_and_leaves_the_run_running() {
     // Nothing was reaped: this is the ask, not the kill.
     assert!(
         !cancelled.stdout.contains("signalled"),
-        "a cancel with no --kill reaped a process tree: {}",
+        "a cancel with no --mode kill reaped a process tree: {}",
         cancelled.stdout
     );
 
@@ -2361,7 +2371,7 @@ fn a_signal_for_an_unknown_member_is_refused_by_name() {
     assert!(missing.stderr.contains("no-such-run"), "{}", missing.stderr);
 
     // A member argument becomes a path — the signal file, and the scratch
-    // `cancel --kill` reaps — so one that could leave the run's own directory is
+    // `cancel --mode kill` reaps — so one that could leave the run's own directory is
     // refused before either is touched.
     for escape in ["../elsewhere", "a/b"] {
         let refused = workspace.run(&["trigger", &id, escape]);
@@ -2372,7 +2382,7 @@ fn a_signal_for_an_unknown_member_is_refused_by_name() {
             refused.stderr
         );
 
-        let killed = workspace.run(&["cancel", &id, escape, "--kill"]);
+        let killed = workspace.run(&["cancel", &id, escape, "--mode", "kill"]);
         killed.expect_code(2);
         assert!(
             killed.stderr.contains("member"),

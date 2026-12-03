@@ -47,8 +47,8 @@ pub const SIGNAL_DIR: &str = "signals";
 /// The one signal the run writes rather than an operator: a paced two-party
 /// member's hold between turns runs on the engine's own thread, inside the
 /// observation sink, where the count of unfinished foreground members is not
-/// reachable — and the four things that already end such a hold are files in
-/// this directory, read from the member's scratch. So the fifth is one too. A
+/// reachable — and everything else that ends such a hold is a file in this
+/// directory, read from the member's scratch. So this is one too. A
 /// background paced member reads it at its next hold and ends its conversation
 /// there rather than opening another turn; a clock and a chain read the count.
 pub const QUIESCENT_FILE: &str = "quiescent";
@@ -358,7 +358,7 @@ pub struct Started {
 ///
 /// Obtain one with [`start`]. Envelopes are delivered in the same order and at
 /// the same flush boundary as [`run`] writes them, [`Running::cancel`] performs
-/// the whole-run equivalent of `oneagentgraph cancel --kill`, and
+/// the whole-run equivalent of `oneagentgraph cancel --mode kill`, and
 /// [`Running::wait`] returns the result the blocking entry point would return.
 pub struct Running {
     started: Started,
@@ -390,7 +390,7 @@ pub enum CancelMode {
 ///
 /// A type rather than a `&str` for the reason [`RunId`] is one: the name is
 /// *joined onto the run's own directory* by everything that reaches a member out
-/// of band — the signal file [`signal`] writes, the scratch tree `cancel --kill`
+/// of band — the signal file [`signal`] writes, the scratch tree `cancel --mode kill`
 /// reaps, the `control.json` [`crate::control::interrupt`] reads an address out
 /// of — so a value carrying a separator or a parent reference would write or
 /// read outside that directory entirely. Parsing at the boundary is what makes
@@ -510,7 +510,7 @@ impl Running {
 
     /// Cancel the whole run and reap its live member process trees.
     ///
-    /// This is the library form of `oneagentgraph cancel RUN --kill`: it writes
+    /// This is the library form of `oneagentgraph cancel RUN --mode kill`: it writes
     /// the same stop signal and calls the same scratch-tree reaper. The return
     /// value is the number of processes signalled.
     ///

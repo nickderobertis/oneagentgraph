@@ -63,7 +63,7 @@ the stamp *is* the group, so a command that reached the kernel without it would
 be outside its group whatever else was recorded.
 
 **A thread cannot be killed.** A watchdog on a two-party member therefore
-escalates the way `cancel --kill` does — set the abort flag so the sink answers
+escalates the way `cancel --mode kill` does — set the abort flag so the sink answers
 the engine's next event with `ControlFlow::Break`, reap everything stamped for
 the member, and after `TEARDOWN_GRACE` report the member dead and abandon the
 thread. Never wait forever: a run that hangs on a member it already condemned is

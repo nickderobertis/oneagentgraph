@@ -304,7 +304,7 @@ What this buys, stated as the two guarantees that would otherwise have dropped:
    charged to the stamped tree. An empty tree is an idle tree, so a member blocked
    on a harness that is working would be condemned by the rule written to stop
    exactly that — `member::Stall`.
-2. `scratch::reap`, which is `oneagentgraph cancel --kill` reaching a run from
+2. `scratch::reap`, which is `oneagentgraph cancel --mode kill` reaching a run from
    another process, would find nothing to end and report a cancelled member that
    is still billing.
 

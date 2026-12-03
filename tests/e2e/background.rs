@@ -581,7 +581,7 @@ fn detach_refuses_the_variable_before_launching_and_hands_it_to_the_child() {
     if workspace.record()["exit_code"] != 0 {
         // Ended rather than left behind: a child that ignored the variable is
         // one a foreground schedule holds open forever.
-        workspace.run(&["cancel", &id, "--kill"]);
+        workspace.run(&["cancel", &id, "--mode", "kill"]);
         panic!(
             "the detached child did not settle, so it never read the variable its parent \
              was given: {}",

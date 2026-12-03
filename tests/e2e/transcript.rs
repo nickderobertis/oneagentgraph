@@ -781,7 +781,7 @@ fn stopped_single_sided_candidate_keeps_its_session_and_live_opening() {
         std::panic::resume_unwind(panic);
     }
     let id = events[0]["labels"]["run_id"].as_str().unwrap();
-    let cancelled = workspace.run(&["cancel", id, "reporter", "--kill"]);
+    let cancelled = workspace.run(&["cancel", id, "reporter", "--mode", "kill"]);
     std::fs::write(&release, "release if cancellation failed").unwrap();
     let status = child.wait().unwrap();
     reader.join().unwrap();

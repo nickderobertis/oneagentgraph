@@ -51,7 +51,7 @@
 //!
 //! **A stalled member is stopped by escalation, not by one kill.** A thread
 //! cannot be killed the way a process can, so a watchdog here works the way an
-//! operator's `cancel --kill` already does, and in the same order:
+//! operator's `cancel --mode kill` already does, and in the same order:
 //!
 //! 1. Ask. The abort flag is set, and the sink answers the engine's next event
 //!    with [`ControlFlow::Break`], which is onejudge's own documented
@@ -82,7 +82,8 @@
 //! What the hold does is decided entirely here, from files the run's verbs
 //! already write and one count the note relay keeps: it ends on `every`, on a
 //! `trigger`, on a note offered, on the run's `stop` or the member's own
-//! `cancel`, and — for a background member — on the run's quiescence; a match
+//! `cancel`, on a `cancel --mode finish` of either scope, and — for a
+//! background member — on the run's quiescence; a match
 //! of the schedule's own `reset_on` restarts it. It refreshes the activity clock every tick, so the
 //! watchdog on the supervising thread never reads the wait as a stall, and that
 //! thread's heartbeat is untouched by it.
