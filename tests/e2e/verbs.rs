@@ -685,7 +685,7 @@ fn history_narrows_to_one_run_and_cancel_stops_the_whole_run() {
     assert_eq!(narrowed.stdout.lines().count(), 1, "{}", narrowed.stdout);
     assert!(narrowed.stdout.starts_with(&id), "{}", narrowed.stdout);
 
-    let cancelled = workspace.run(&["cancel", &id, "--kill"]);
+    let cancelled = workspace.run(&["cancel", &id, "--mode", "kill"]);
     cancelled.expect_code(0);
     assert!(
         cancelled.stdout.contains("cancelled"),
@@ -697,6 +697,148 @@ fn history_narrows_to_one_run_and_cancel_stops_the_whole_run() {
         "a whole-run cancel named a member: {}",
         cancelled.stdout
     );
+}
+
+/// The files `id`'s signal directory holds, by name.
+fn signals(workspace: &Workspace, id: &str) -> std::collections::BTreeSet<String> {
+    std::fs::read_dir(workspace.state().join(id).join(SIGNAL_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Clear the signals a cancel wrote, so the next one is read on its own.
+fn clear_signals(workspace: &Workspace, id: &str) {
+    for name in ["stop", "finish", "worker.stop", "worker.finish"] {
+        let _ = std::fs::remove_file(workspace.state().join(id).join(SIGNAL_DIR).join(name));
+    }
+}
+
+/// `cancel` with no `--mode`, and with `--mode stop`, is the ask it always was:
+/// the stop signal and nothing else, with no process signalled; a member-scoped
+/// `--mode finish` writes that member's finish signal and nothing else.
+#[test]
+fn cancel_mode_stop_is_the_default_and_finish_writes_only_its_own_signal() {
+    let workspace = Workspace::new();
+    workspace
+        .run_task("fake:complete-now: one run")
+        .expect_code(0);
+    let id = run_id(&workspace.state()).expect("a run");
+    let before = signals(&workspace, &id);
+    let added = |workspace: &Workspace| -> Vec<String> {
+        signals(workspace, &id)
+            .difference(&before)
+            .cloned()
+            .collect()
+    };
+
+    for args in [vec![], vec!["--mode", "stop"]] {
+        let mut argv = vec!["cancel", id.as_str()];
+        argv.extend(&args);
+        let cancelled = workspace.run(&argv);
+        cancelled.expect_code(0);
+        assert_eq!(cancelled.stdout, format!("{id}: cancelled\n"), "{args:?}");
+        assert!(
+            cancelled.stderr.is_empty(),
+            "{args:?}: {}",
+            cancelled.stderr
+        );
+        assert_eq!(added(&workspace), ["stop"], "{args:?}");
+        clear_signals(&workspace, &id);
+    }
+
+    let finished = workspace.run(&["cancel", &id, "worker", "--mode", "finish"]);
+    finished.expect_code(0);
+    assert_eq!(finished.stdout, format!("{id}: cancelled member worker\n"));
+    assert!(finished.stderr.is_empty(), "{}", finished.stderr);
+    assert_eq!(added(&workspace), ["worker.finish"]);
+}
+
+/// `--kill` beside any `--mode`, and a `--mode` that names no mode, are usage
+/// errors refused before a signal is written.
+#[test]
+fn cancel_refuses_kill_beside_a_mode_and_an_unknown_mode_without_signalling() {
+    let workspace = Workspace::new();
+    workspace
+        .run_task("fake:complete-now: one run")
+        .expect_code(0);
+    let id = run_id(&workspace.state()).expect("a run");
+    let before = signals(&workspace, &id);
+
+    for mode in ["stop", "kill", "finish"] {
+        let refused = workspace.run(&["cancel", &id, "--kill", "--mode", mode]);
+        refused.expect_code(2);
+        assert!(
+            refused
+                .stderr
+                .contains("'--kill' cannot be used with '--mode"),
+            "{mode}: {}",
+            refused.stderr
+        );
+        assert!(refused.stdout.is_empty(), "{mode}: {}", refused.stdout);
+    }
+    let unknown = workspace.run(&["cancel", &id, "--mode", "pause"]);
+    unknown.expect_code(2);
+    assert!(
+        unknown.stderr.contains("invalid value 'pause' for '--mode"),
+        "{}",
+        unknown.stderr
+    );
+    assert_eq!(
+        signals(&workspace, &id),
+        before,
+        "a refused cancel signalled"
+    );
+}
+
+/// The deprecated `--kill` still reaps a live run exactly as `--mode kill`
+/// does, and says once, on stderr, to spell it `--mode kill`.
+#[test]
+fn the_deprecated_kill_flag_still_reaps_and_names_mode_kill_in_its_place() {
+    let workspace = Workspace::new();
+    let began = workspace.at("began");
+    let mut child = workspace.spawn_with(
+        &[
+            "run",
+            "./graph.yaml",
+            "--task",
+            &format!(
+                "fake:complete-now fake:entered={} fake:hold={}",
+                began.display(),
+                workspace.at("never").display()
+            ),
+            "--dir",
+            &workspace.dir().display().to_string(),
+        ],
+        &[],
+    );
+    until("the member's turn to begin", || began.exists());
+    let id = run_id(&workspace.state()).expect("a run");
+    let scratch = workspace.state().join(&id).join("members").join("worker");
+    let stamped = || oneagentgraph::scratch::stamped_for(&scratch.display().to_string()).len();
+    until("the member's harness to be stamped", || stamped() > 0);
+
+    let killed = workspace.run(&["cancel", &id, "--kill"]);
+    killed.expect_code(0);
+    let signalled: usize = killed
+        .stdout
+        .trim()
+        .strip_prefix(&format!("{id}: cancelled, "))
+        .and_then(|rest| rest.strip_suffix(" process(es) signalled"))
+        .and_then(|count| count.parse().ok())
+        .unwrap_or_else(|| panic!("an unexpected answer: {}", killed.stdout));
+    assert!(signalled > 0, "{}", killed.stdout);
+    assert_eq!(
+        killed.stderr,
+        "oneagentgraph: `--kill` is deprecated; use `--mode kill` in its place\n"
+    );
+    until("the reaped tree to be gone", || stamped() == 0);
+    assert!(signals(&workspace, &id).contains("stop"));
+
+    let status = child.wait().expect("the run exits");
+    assert_eq!(status.code(), Some(1), "the killed run did not fail");
 }
 
 /// `smoke` with no `--dir` spends its turn in a throwaway directory of its own,

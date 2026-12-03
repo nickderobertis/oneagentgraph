@@ -295,13 +295,20 @@ fn interrupt_requires_a_member_and_takes_the_redirection_either_way() {
         .stderr(predicate::str::contains("MEMBER"));
 }
 
+/// `cancel --help` documents `--mode` with its three values and its `stop`
+/// default, and hides the deprecated `--kill`.
 #[test]
-fn cancel_takes_an_optional_member_and_the_kill_flag() {
+fn cancel_takes_an_optional_member_and_a_mode() {
     oneagentgraph()
         .args(["cancel", "--help"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("--kill"))
+        .stdout(predicate::str::contains("--mode <MODE>"))
+        .stdout(predicate::str::contains("- stop:"))
+        .stdout(predicate::str::contains("- kill:"))
+        .stdout(predicate::str::contains("- finish:"))
+        .stdout(predicate::str::contains("[default: stop]"))
+        .stdout(predicate::str::contains("--kill").not())
         .stdout(predicate::str::contains("MEMBER"));
 }
 
