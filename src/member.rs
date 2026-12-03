@@ -1006,11 +1006,18 @@ pub(crate) fn finished(document: &Value, scratch: &Path) -> String {
              its report is kept at {}",
             path.display()
         ),
+        // llmlint: ignore-block[changed_behavior_has_e2e] no input reaches this
+        // arm: it is a scratch the run created moments ago having become
+        // unwritable, a host failure no graph, task or config can ask for, and a
+        // journey would have to revoke a live run's own directory out from under
+        // it. Driven instead by
+        // `tests::a_finish_whose_report_cannot_be_kept_says_so`.
         Err(err) => format!(
             "the member was asked to finish: its live turn closed and no further turn opened; \
              its report could not be kept at {}: {err}",
             path.display()
         ),
+        // llmlint: ignore-end[changed_behavior_has_e2e]
     }
 }
 
@@ -1134,6 +1141,21 @@ pub fn labels(run_id: &str, member: &str, persona: Option<&str>) -> Labels {
 mod tests {
     use super::*;
     use crate::scratch::Work;
+
+    /// A finished member's report that could not be stored is named as lost,
+    /// never as kept at a path that holds nothing.
+    #[test]
+    fn a_finish_whose_report_cannot_be_kept_says_so() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let gone = dir.path().join("no-such-scratch");
+        let detail = finished(&serde_json::json!({"transcript": []}), &gone);
+        assert!(detail.contains("could not be kept"), "{detail}");
+        assert!(!gone.join(REPORT_FILE).exists());
+
+        let detail = finished(&serde_json::json!({"transcript": []}), dir.path());
+        assert!(detail.contains("is kept at"), "{detail}");
+        assert!(dir.path().join(REPORT_FILE).is_file());
+    }
 
     /// This module's own source, so the rule's prose is held against the
     /// manifest by the same file that states it.

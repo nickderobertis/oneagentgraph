@@ -20,7 +20,9 @@ use oneagentgraph::run::{CancelMode, CancelScope, RunId, SIGNAL_DIR};
 use oneagentgraph::scratch::stamped_for;
 use serde_json::Value;
 
-use crate::support::{fake_harness, graph_with, until, Workspace, FAKE_HARNESS_KEY};
+use crate::support::{
+    fake_harness, graph_with, single_sided_graph, until, Workspace, FAKE_HARNESS_KEY,
+};
 use crate::two_party::{
     base_without_done_when, exit_of, held_worker, of, run_id, stream, turns_of, until_held,
     KEEP_GOING,
@@ -277,6 +279,86 @@ fn a_finish_lets_a_single_party_turn_run_to_its_end_and_fires_nothing_further() 
         "the live turn did not run to its end: {events:?}"
     );
     assert_finished(&workspace, "reporter", &events);
+}
+
+/// A single-party turn that fails after the finish landed is still the cancel
+/// it was asked for: reported cancelled, never as the provider failure its
+/// chain would otherwise have died of.
+#[test]
+fn a_finished_single_party_turn_that_fails_is_reported_cancelled() {
+    let workspace = Workspace::new();
+    workspace.graph(&single_sided_graph(&fake_harness()));
+    let began = workspace.at("began");
+    let release = workspace.at("release");
+    // After the hold, the double refuses its first launch as a rate limit — and
+    // this chain has no candidate to step to.
+    let child = spawn(
+        &workspace,
+        &format!(
+            "fake:entered={} fake:hold={} fake:activity-fallback={}",
+            began.display(),
+            release.display(),
+            workspace.at("refused").display()
+        ),
+    );
+    until("the reporter's turn to begin", || began.exists());
+    let id = run_id(&workspace);
+
+    let cancelled = workspace.run(&["cancel", &id, "reporter", "--mode", "finish"]);
+    cancelled.expect_code(0);
+    std::fs::write(&release, "go").expect("release the turn");
+
+    let (code, stderr) = exit_of(child);
+    assert_eq!(code, Some(1), "{stderr}");
+    let events = stream(&workspace);
+    assert!(
+        workspace.at("refused").exists(),
+        "the turn never reached its refusal"
+    );
+    assert!(
+        of(&events, "turn-completed", "reporter").is_empty(),
+        "a failed turn was closed as one that completed: {events:?}"
+    );
+    assert_finished(&workspace, "reporter", &events);
+}
+
+/// A clock idle between firings, asked to finish, has no turn to let close: it
+/// fires nothing further and the run it was holding open ends, with the member
+/// recorded by the firing it last took — exactly as a stop leaves it.
+#[test]
+fn a_finish_while_a_clock_is_idle_fires_nothing_further() {
+    let workspace = Workspace::new();
+    workspace.graph(&graph_with(
+        concat!(
+            "version: 8\nname: node-scope\n",
+            "env: {}\n",
+            "members:\n  reporter:\n    kind: oneharness\n",
+            "    oneharness_config: ./oneharness.toml\n",
+            "    schedule: {every: 3600, start_after: 0}\n",
+            "    background: false\n",
+        ),
+        &[(FAKE_HARNESS_KEY, fake_harness())],
+    ));
+    let child = spawn(&workspace, "fake:complete-now report");
+    until("the reporter's first firing to settle", || {
+        !of(&stream(&workspace), "member-settled", "reporter").is_empty()
+    });
+    let id = run_id(&workspace);
+
+    workspace
+        .run(&["cancel", &id, "reporter", "--mode", "finish"])
+        .expect_code(0);
+
+    let (code, stderr) = exit_of(child);
+    assert_eq!(code, Some(0), "{stderr}");
+    let events = stream(&workspace);
+    assert_eq!(
+        of(&events, "turn-started", "reporter").len(),
+        1,
+        "the clock fired after the finish: {events:?}"
+    );
+    assert!(of(&events, "member-died", "reporter").is_empty());
+    assert_eq!(workspace.record()["members"]["reporter"], "settled");
 }
 
 /// A paced conversation asked to finish at its hold ends there, as a stop
