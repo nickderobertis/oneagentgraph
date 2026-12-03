@@ -55,13 +55,12 @@ pub const QUIESCENT_FILE: &str = "quiescent";
 
 /// The file `cancel --mode stop|kill` leaves in [`SIGNAL_DIR`] for the whole
 /// run; `<member>.stop` addresses one member.
-pub const STOP_FILE: &str = "stop";
+pub(crate) const STOP_FILE: &str = "stop";
 
 /// The file `cancel --mode finish` leaves in [`SIGNAL_DIR`] for the whole run;
-/// `<member>.finish` addresses one member. Read where a turn closes — see
-/// [`finish_requested`] — and never by a watchdog, so a member asked to finish
-/// is never condemned for it.
-pub const FINISH_FILE: &str = "finish";
+/// `<member>.finish` addresses one member. Read where a turn closes and never
+/// by a watchdog, so a member asked to finish is never condemned for it.
+pub(crate) const FINISH_FILE: &str = "finish";
 
 /// Whether the member whose scratch is `scratch` — `<run>/members/<name>` — has
 /// been asked to finish, by the whole run's [`FINISH_FILE`] or its own.
