@@ -992,6 +992,28 @@ fn summarize(input: Option<&Value>) -> String {
 /// artifact names.
 pub const REPORT_FILE: &str = "report.json";
 
+/// The detail a member asked to finish dies with: it is reported cancelled, and
+/// its report — the transcript through the turn it let close — is kept at
+/// [`REPORT_FILE`], as a settle keeps one, so the work that turn did is not lost
+/// with the member. Best-effort for [`settle_report`]'s reason; the detail says
+/// where the report went, or that it could not be stored.
+pub(crate) fn finished(document: &Value, scratch: &Path) -> String {
+    let path = scratch.join(REPORT_FILE);
+    let rendered = serde_json::to_string(document).unwrap_or_default();
+    match std::fs::write(&path, rendered) {
+        Ok(()) => format!(
+            "the member was asked to finish: its live turn closed and no further turn opened; \
+             its report is kept at {}",
+            path.display()
+        ),
+        Err(err) => format!(
+            "the member was asked to finish: its live turn closed and no further turn opened; \
+             its report could not be kept at {}: {err}",
+            path.display()
+        ),
+    }
+}
+
 /// Publish one member's settle, whichever kind of member produced the report.
 ///
 /// The two kinds reach this with the same document — a child's terminal `result`

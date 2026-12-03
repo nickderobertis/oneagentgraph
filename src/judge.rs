@@ -170,6 +170,9 @@ enum Ended {
     /// The last foreground member finished during the hold, and this member is
     /// background: the run has nothing left to hold it open for.
     Quiescent,
+    /// The run's `finish` or this member's own arrived: the turn live when it
+    /// did closed, or the hold it found ended, and no further turn opened.
+    Finished,
 }
 
 /// What a paced conversation's hold shares with the supervising thread.
@@ -214,6 +217,14 @@ impl HoldState {
             #[cfg(feature = "test-doubles")]
             at_expiry: FixtureGate::parse(task, HOLD_AT_EXPIRY),
         }
+    }
+
+    /// Record why the conversation is ending, for [`finish`] to read.
+    fn end(&self, ended: Ended) {
+        *self
+            .ended
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ended);
     }
 
     /// Why the hold ended the conversation, if it did.
@@ -466,6 +477,14 @@ impl Hold {
                 self.end(Ended::Stopped);
                 return ControlFlow::Break(());
             }
+            // A finish ends the hold as a stop does — no turn is live to wait
+            // for — but is read here alone and never by the supervising thread,
+            // so nothing condemns the member for it.
+            if crate::run::finish_requested(&self.scratch) {
+                cancel(compacting, emitter);
+                self.end(Ended::Finished);
+                return ControlFlow::Break(());
+            }
             if self.pace.background && quiescent.exists() {
                 cancel(compacting, emitter);
                 self.end(Ended::Quiescent);
@@ -556,11 +575,7 @@ impl Hold {
     }
 
     fn end(&self, ended: Ended) {
-        *self
-            .state
-            .ended
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ended);
+        self.state.end(ended);
     }
 
     /// Whether [`HOLD_STOP_UNTIL_SEEN`] still holds this hold deaf to a stop:
@@ -860,6 +875,7 @@ pub fn run(launch: &JudgeLaunch, emitter: &Emitter, bounds: Bounds, scratch: &Pa
     let engine = {
         let (emitter, activity, abort) =
             (emitter.clone(), Arc::clone(&activity), Arc::clone(&abort));
+        let (finishing, ended) = (scratch.to_path_buf(), Arc::clone(&state));
         // The conversation's own delivery record, read as each turn is
         // announced, so the turn that received a caller's note is published as
         // a delivery rather than as the supervising side's own words — see
@@ -908,6 +924,15 @@ pub fn run(launch: &JudgeLaunch, emitter: &Emitter, bounds: Bounds, scratch: &Pa
                 hold_between_turns(observation, &mut gate);
                 #[cfg(feature = "test-doubles")]
                 hold_turn_open(observation, &mut opening);
+                // A finish lets the live turn close and answers that close, of
+                // either party, before the engine opens the next turn — and
+                // before a hold would wait for one.
+                if matches!(observation, Observation::TurnClosed(_))
+                    && crate::run::finish_requested(&finishing)
+                {
+                    ended.end(Ended::Finished);
+                    return ControlFlow::Break(());
+                }
                 // After the observation is published and before the engine is
                 // answered: a `TurnClosed` that opens a hold is on the stream
                 // before the wait it opens, and the wait decides the answer.
@@ -1722,6 +1747,15 @@ fn finish(
                     Rule::ProviderFailure,
                     Cause::Cancelled,
                     "the conversation was stopped at its hold between turns",
+                ),
+                Some(Ended::Finished) => died(
+                    emitter,
+                    Rule::ProviderFailure,
+                    Cause::Cancelled,
+                    &crate::member::finished(
+                        &serde_json::to_value(&summary.report).unwrap_or(Value::Null),
+                        scratch,
+                    ),
                 ),
                 Some(Ended::Quiescent) => {
                     // The report is onejudge's own, with the settle's reason in

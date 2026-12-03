@@ -24,6 +24,12 @@ mod dispatch;
 mod events;
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] on the terms
 // the declaration above `background` states: this crate has exactly one e2e
+// target, and these journeys cost what the `two_party` journeys beside them
+// cost — one short run of the same doubled harness each, in parallel.
+mod finish;
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] on the terms
+// the declaration above `background` states: this crate has exactly one e2e
 // target, and this journey costs what its siblings do — one short run of the
 // same doubled harness under a trace, about half a second.
 #[cfg(target_os = "linux")]

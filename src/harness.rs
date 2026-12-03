@@ -728,6 +728,21 @@ fn finish(answer: Answer, emitter: &Emitter, scratch: &Path, turn: &TheTurn) -> 
         return died(emitter, Rule::ProviderFailure, Cause::Spawn, &reason);
     }
     let document = serde_json::to_value(&outcome.report).unwrap_or(Value::Null);
+    // A finish waited for this turn rather than stopping it, so the turn is over
+    // either way and the member is reported as the cancel it was asked for —
+    // never as the turn's own success or failure, which would let a caller that
+    // asked it to finish read it as work completed or a provider gone wrong.
+    if crate::run::finish_requested(scratch) {
+        if Kind::Oneharness.settled(outcome.exit_code) {
+            turn.close(emitter, &outcome.report);
+        }
+        return died(
+            emitter,
+            Rule::ProviderFailure,
+            Cause::Cancelled,
+            &crate::member::finished(&document, scratch),
+        );
+    }
     if !Kind::Oneharness.settled(outcome.exit_code) {
         let summary = outcome
             .failure_summary

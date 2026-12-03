@@ -534,9 +534,10 @@ fn cancel(args: &CancelArgs, env: &BTreeMap<String, String>) -> Result<i32, Erro
     // One implementation serves this command and the live library handle, so a
     // change to signal scope or process-tree reaping cannot land on only one.
     let mode = if args.kill {
+        eprintln!("oneagentgraph: `--kill` is deprecated; use `--mode kill` in its place");
         run::CancelMode::Kill
     } else {
-        run::CancelMode::Stop
+        args.mode.into()
     };
     let reaped = run::cancel(&root, &record.run_id, &scope, mode)?;
     println!(
@@ -546,7 +547,7 @@ fn cancel(args: &CancelArgs, env: &BTreeMap<String, String>) -> Result<i32, Erro
             .as_ref()
             .map(|m| format!(" member {m}"))
             .unwrap_or_default(),
-        if args.kill {
+        if mode == run::CancelMode::Kill {
             format!(", {reaped} process(es) signalled")
         } else {
             String::new()
