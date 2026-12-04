@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.1](https://github.com/nickderobertis/oneagentgraph/compare/v0.16.0...v0.16.1) - 2026-12-04
+
+### Fixed
+
+- *(personas)* keep shipped supervisors inside the task's publication authority ([#315](https://github.com/nickderobertis/oneagentgraph/pull/315))
+
 ## [0.16.0](https://github.com/nickderobertis/oneagentgraph/compare/v0.15.0...v0.16.0) - 2026-12-04
 
 ### Added
