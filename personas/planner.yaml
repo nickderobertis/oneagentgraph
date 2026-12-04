@@ -17,5 +17,11 @@ user:
     must be independently actionable, dependencies must be explicit and acyclic,
     and interfaces between subtasks must be named. Push until the plan is concrete
     enough to hand off.
+
+    Assess completion locally, against the task. Publication belongs to whoever
+    the task gives it to: never ask the worker to push, to open or merge a change
+    request, or to publish its work in any other way, unless the task expressly
+    grants that action. When the work meets its criteria, accept it and leave
+    publication to its owner.
   done_when: "the plan enumerates actionable subtasks with explicit dependencies and interfaces"
   max_turns: 8

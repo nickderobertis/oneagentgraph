@@ -221,8 +221,10 @@ fn the_document_names_exactly_the_fields_the_crate_refuses() {
 /// could simply have re-run; `tests/e2e/dispatch.rs` drives both ends of that
 /// definition. The third, on both its `system_prompt` and its `user.persona`,
 /// makes proof proportionate — committed tests for durable behavior, one-off
-/// proof for one-off work — which `tests/persona_bar.rs` also holds. The other
-/// four roles are the capture.
+/// proof for one-off work — which `tests/persona_bar.rs` also holds. Every
+/// role's `user.persona`, `engineer`'s included, then gained one paragraph: the
+/// publication-ownership rule `tests/persona_bar.rs` holds them to. Apart from
+/// that paragraph the other four roles are the capture.
 #[test]
 fn the_shipped_roles_merge_to_what_they_did_before_the_format_changed() {
     let expected: BTreeMap<String, Value> =

@@ -93,9 +93,20 @@ ends. Two shapes cannot be: a demand that decides *how* a criterion is proven,
 which only the criterion knows, and one that waits on something existing only
 after the run, which no member can reach from inside it. Both fail members whose
 work is finished and correct, and neither is a loss to give up — what proves a
-criterion is the task's own to state. The roles this crate ships are held there by
-`tests/persona_bar.rs`, against the vocabulary of that class rather than one
-wording of it.
+criterion is the task's own to state.
+
+A bar also may not take **publication** from whoever the task gives it to. A
+supervisor assesses completion locally, against the task, and never asks its
+worker to push, to open or merge a change request, or to publish in any other
+way, unless the task expressly grants that action: a member run inside a
+lifecycle that publishes on its own would otherwise publish behind that
+lifecycle's back. When the work meets its criteria, the supervisor accepts it and
+leaves publication to its owner. Every role this crate ships states that rule in
+its `user.persona`, as the one paragraph allowed to name publication — because it
+names it only to forbid asking for it.
+
+The roles this crate ships are held to both by `tests/persona_bar.rs`, against
+the vocabulary of each class rather than one wording of it.
 
 ## The previous spelling is refused
 

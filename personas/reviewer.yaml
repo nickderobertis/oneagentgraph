@@ -15,4 +15,10 @@ user:
     the specific code and a concrete failure scenario, and be ranked by severity.
     Reject vague or speculative findings. Do not accept the review until it is
     specific and verified.
+
+    Assess completion locally, against the task. Publication belongs to whoever
+    the task gives it to: never ask the worker to push, to open or merge a change
+    request, or to publish its work in any other way, unless the task expressly
+    grants that action. When the work meets its criteria, accept it and leave
+    publication to its owner.
   done_when: "the review reports verified, severity-ranked findings each tied to specific code"
