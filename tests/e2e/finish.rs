@@ -214,9 +214,21 @@ fn a_finish_during_the_supervisor_turn_lets_it_close_and_opens_no_further_turn()
         "the supervisor's closed turn is not on the stream: {events:?}"
     );
     let report = assert_finished(&workspace, "worker", &events);
-    assert!(
-        report["transcript"].to_string().contains("assistant"),
-        "{report}"
+    // The kept transcript runs through the supervisor turn the finish let
+    // close: the worker's reply, then the supervisor's own words as its last
+    // entry — exactly once, and nothing after them.
+    let messages = report["transcript"]["messages"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a transcript of messages: {report}"));
+    let roles: Vec<&str> = messages
+        .iter()
+        .map(|message| message["role"].as_str().expect("a role"))
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "user"], "{report}");
+    assert_eq!(messages[1]["content"], "working on it", "{report}");
+    assert_eq!(
+        messages[2]["content"], "verify it before you call it done",
+        "the closed supervisor turn is not the kept transcript's last entry: {report}"
     );
 }
 

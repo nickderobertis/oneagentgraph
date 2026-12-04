@@ -188,6 +188,11 @@ enum Ended {
 struct HoldState {
     /// Why the hold ended the conversation, when it did — read by [`finish`].
     ended: Mutex<Option<Ended>>,
+    /// The supervisor's words for the turn a finish let close, which the engine
+    /// appends to its transcript only once the sink lets the conversation go
+    /// on — so a finish answering that turn's close would drop them from the
+    /// report it keeps. Read by [`finish`], which appends them itself.
+    finished_reply: Mutex<Option<String>>,
     /// Whether the conversation is at its hold. Set **before** the supervisor
     /// turn that opens the hold is published, so anyone who saw that turn on the
     /// stream and then stopped the run finds it set; cleared when the hold opens
@@ -211,6 +216,7 @@ impl HoldState {
     fn new(task: &str) -> Self {
         Self {
             ended: Mutex::new(None),
+            finished_reply: Mutex::new(None),
             holding: AtomicBool::new(false),
             restart: crate::resets::Restart::of(task),
             #[cfg(feature = "test-doubles")]
@@ -226,6 +232,24 @@ impl HoldState {
             .ended
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ended);
+    }
+
+    /// Record that a finish ended the conversation at a turn's close, keeping
+    /// the supervisor's words for that turn when it was the supervisor's.
+    fn finish_after(&self, reply: Option<String>) {
+        *self
+            .finished_reply
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = reply;
+        self.end(Ended::Finished);
+    }
+
+    /// The supervisor's words for the turn a finish let close, if it was one.
+    fn finished_reply(&self) -> Option<String> {
+        self.finished_reply
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Why the hold ended the conversation, if it did.
@@ -909,6 +933,9 @@ pub fn run(launch: &JudgeLaunch, emitter: &Emitter, bounds: Bounds, scratch: &Pa
         // kinds put their engine on a thread of this one process.
         std::thread::Builder::new().spawn(move || {
             let mut journal = TurnJournal::default();
+            // The supervisor's words for the live turn, once it has given them
+            // — kept for a finish that answers that turn's close.
+            let mut spoken: Option<String> = None;
             let mut sink = |observation: &Observation<'_>| {
                 activity.store(elapsed_millis(started), Ordering::SeqCst);
                 // A turn's opening waits out a scheduled note's admission in
@@ -928,11 +955,23 @@ pub fn run(launch: &JudgeLaunch, emitter: &Emitter, bounds: Bounds, scratch: &Pa
                 // A finish lets the live turn close and answers that close, of
                 // either party, before the engine opens the next turn — and
                 // before a hold would wait for one.
-                if matches!(observation, Observation::TurnClosed(_))
-                    && crate::run::finish_requested(&finishing)
-                {
-                    ended.end(Ended::Finished);
-                    return ControlFlow::Break(());
+                match observation {
+                    Observation::TurnOpened(_) => spoken = None,
+                    Observation::Message(message)
+                        if matches!(message.role, onejudge::Role::User) =>
+                    {
+                        spoken = Some(message.text.to_owned());
+                    }
+                    Observation::TurnClosed(closed)
+                        if crate::run::finish_requested(&finishing) =>
+                    {
+                        let reply = matches!(closed.role, onejudge::Role::User)
+                            .then(|| spoken.take())
+                            .flatten();
+                        ended.finish_after(reply);
+                        return ControlFlow::Break(());
+                    }
+                    _ => {}
                 }
                 // After the observation is published and before the engine is
                 // answered: a `TurnClosed` that opens a hold is on the stream
@@ -1168,6 +1207,7 @@ fn supervise(
             scratch,
             ending.as_ref().map(crate::note::Ending::endpoint),
             hold.ended(),
+            hold.finished_reply(),
             bar,
         )
     };
@@ -1732,6 +1772,7 @@ fn finish(
     scratch: &Path,
     notes: Option<&Path>,
     held: Option<Ended>,
+    finished_reply: Option<String>,
     bar: Option<&crate::judge_only::BarFingerprint>,
 ) -> Outcome {
     match answer {
@@ -1749,15 +1790,27 @@ fn finish(
                     Cause::Cancelled,
                     "the conversation was stopped at its hold between turns",
                 ),
-                Some(Ended::Finished) => died(
-                    emitter,
-                    Rule::ProviderFailure,
-                    Cause::Cancelled,
-                    &crate::member::finished(
-                        &serde_json::to_value(&summary.report).unwrap_or(Value::Null),
-                        scratch,
-                    ),
-                ),
+                Some(Ended::Finished) => {
+                    // The supervisor turn the finish let close is the
+                    // transcript's last word, as the engine would have recorded
+                    // it had it gone on — and not twice, should it ever do so.
+                    let mut report = summary.report;
+                    if let Some(reply) = finished_reply {
+                        let message = onejudge::Message::user(reply);
+                        if report.transcript.messages.last() != Some(&message) {
+                            report.transcript.messages.push(message);
+                        }
+                    }
+                    died(
+                        emitter,
+                        Rule::ProviderFailure,
+                        Cause::Cancelled,
+                        &crate::member::finished(
+                            &serde_json::to_value(&report).unwrap_or(Value::Null),
+                            scratch,
+                        ),
+                    )
+                }
                 Some(Ended::Quiescent) => {
                     // The report is onejudge's own, with the settle's reason in
                     // the field onejudge keeps for a conversation that ended
@@ -2952,6 +3005,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
 
         assert_eq!(
@@ -3008,6 +3062,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
 
         let Outcome::Died(death) = outcome else {
@@ -3057,6 +3112,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
 
         let Outcome::Died(death) = outcome else {
@@ -3091,6 +3147,7 @@ mod tests {
             })),
             &emitter,
             dir.path(),
+            None,
             None,
             None,
             None,
