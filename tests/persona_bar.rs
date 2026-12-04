@@ -19,6 +19,10 @@
 //! * `reviewer` — findings tied to specific code and ranked, each verified
 //!   against that code. Verifying a claim against the source is the work, not a
 //!   tier someone else runs over it afterwards.
+//!
+//! Every shipped role also keeps publication with whoever the task gives it to,
+//! which "What a bar may demand" states beside the class above and
+//! [`every_shipped_supervisor_leaves_publication_to_its_owner`] holds.
 
 use oneagentgraph::persona::{merge, Persona, SHIPPED_PERSONAS};
 
@@ -103,6 +107,11 @@ fn shipped_bars() -> Vec<(&'static str, Bar)> {
 ///   worker, and the prefix cannot tell that from pushing a branch. The class it
 ///   would catch is already covered by `remote`, `merge`, `change request`,
 ///   `publish`, and `CI`.
+///
+/// The one paragraph allowed some of these words is a bar's publication-ownership
+/// rule (see [`publication_rule`]): it names publication only to forbid asking for
+/// it, so [`PUBLICATION_ACTIONS`] are lifted there and every other stem still
+/// applies.
 const OUT_OF_REACH: &[&str] = &[
     // Decides how a criterion is proven.
     "end to end",
@@ -165,12 +174,67 @@ fn flowing(clause: &str) -> String {
 }
 
 fn out_of_reach(clause: &str) -> Vec<&'static str> {
-    let flowing = flowing(clause);
+    let paragraphs: Vec<String> = paragraphs(clause).map(flowing).collect();
     OUT_OF_REACH
         .iter()
         .copied()
-        .filter(|stem| uses(&flowing, stem))
+        .filter(|stem| {
+            paragraphs.iter().any(|paragraph| {
+                uses(paragraph, stem)
+                    && !(PUBLICATION_ACTIONS.contains(stem) && is_publication_rule(paragraph))
+            })
+        })
         .collect()
+}
+
+/// `clause` split on its blank lines, which is how a block-scalar bar separates
+/// one rule from the next.
+fn paragraphs(clause: &str) -> impl Iterator<Item = &str> {
+    clause
+        .split("\n\n")
+        .filter(|paragraph| !paragraph.trim().is_empty())
+}
+
+/// Words that make a paragraph a publication-ownership rule rather than a demand:
+/// it is about publication, it forbids asking for it, and it names the task as
+/// the only thing that can grant it. A paragraph demanding a merge lacks the
+/// forbidding half, so it gets no exemption from [`OUT_OF_REACH`].
+const PUBLICATION_RULE_MARKERS: &[&str] = &[
+    "publication",
+    "never ask",
+    "unless the task",
+    "expressly grant",
+    "accept",
+];
+
+/// The publication a supervisor's task may reserve for someone else, each of
+/// which a publication-ownership rule must name so none is left implicitly
+/// allowed. Only these out-of-reach stems are lifted inside the rule.
+const PUBLICATION_ACTIONS: &[&str] = &["push", "merge", "change request", "publish"];
+
+fn is_publication_rule(flowing_paragraph: &str) -> bool {
+    PUBLICATION_RULE_MARKERS
+        .iter()
+        .all(|marker| uses(flowing_paragraph, marker))
+}
+
+/// The paragraph of `clause` that is its publication-ownership rule, if any.
+fn publication_rule(clause: &str) -> Option<String> {
+    paragraphs(clause)
+        .map(flowing)
+        .find(|paragraph| is_publication_rule(paragraph))
+}
+
+/// The publication actions `clause`'s ownership rule leaves unnamed, or `None`
+/// when it carries no such rule at all.
+fn unnamed_publication_actions(clause: &str) -> Option<Vec<&'static str>> {
+    publication_rule(clause).map(|rule| {
+        PUBLICATION_ACTIONS
+            .iter()
+            .copied()
+            .filter(|action| !uses(&rule, action))
+            .collect()
+    })
 }
 
 #[test]
@@ -231,6 +295,75 @@ fn a_demand_reworded_from_the_one_engineer_carried_is_still_caught() {
     // merely starts with the same letters is not.
     assert!(uses("every gated tier", "gate") && uses("the CI run", "CI"));
     assert!(!uses("cite a specific source", "CI") && !uses("a delegated tier", "gate"));
+}
+
+/// Every shipped supervisor keeps publication with whoever the task gives it to:
+/// it judges the work this run produced, never asks the worker to push, open or
+/// merge a change request, or publish otherwise unless the task expressly grants
+/// it, and accepts finished work without that step. A dispatch whose supervisor
+/// asked for a pull request its lifecycle was reserved to open is what this
+/// guards (oneagentgraph#309).
+///
+/// Held as the rule's vocabulary in the merged bar rather than end to end, for
+/// the reason [`the_engineer_bar_still_demands_what_it_is_for`] gives: an e2e
+/// would assert on a scripted judge, which proves the script, not the bar. Every
+/// shipped role carries it, including those whose deliverable is a plan, a
+/// review, or findings — each is a worker's output that a supervisor could ask
+/// to have published.
+#[test]
+fn every_shipped_supervisor_leaves_publication_to_its_owner() {
+    let gaps: Vec<String> = shipped_bars()
+        .into_iter()
+        .filter_map(|(name, bar)| {
+            let stance = bar
+                .persona
+                .unwrap_or_else(|| panic!("personas/{name}.yaml hands its judge no stance"));
+            match unnamed_publication_actions(&stance) {
+                None => Some(format!(
+                    "personas/{name}.yaml: no paragraph of `user.persona` uses every one of \
+                     {PUBLICATION_RULE_MARKERS:?}"
+                )),
+                Some(unnamed) if !unnamed.is_empty() => Some(format!(
+                    "personas/{name}.yaml: its publication-ownership rule never names {unnamed:?}"
+                )),
+                Some(_) => None,
+            }
+        })
+        .collect();
+    assert!(
+        gaps.is_empty(),
+        "a shipped supervisor may ask its worker to publish what the task reserved for someone \
+         else:\n{}",
+        gaps.join("\n")
+    );
+}
+
+/// The rule is recognised by its vocabulary, not one wording; a rule missing an
+/// action is reported as missing it; and a paragraph that mentions publication
+/// while demanding it gets no exemption from [`OUT_OF_REACH`].
+#[test]
+fn the_publication_rule_is_recognised_by_its_vocabulary_alone() {
+    let reworded = "Judge only what this run produced.\n\n\
+        Publication is never yours to order: never ask the worker to push, open or merge a \
+        change request, or publish, unless the task expressly grants it; accept finished work.";
+    assert_eq!(unnamed_publication_actions(reworded), Some(vec![]));
+    assert!(out_of_reach(reworded).is_empty());
+
+    let partial = "Leave publication alone: never ask the worker to push or publish unless the \
+        task expressly grants it, and accept finished work.";
+    assert_eq!(
+        unnamed_publication_actions(partial),
+        Some(vec!["merge", "change request"])
+    );
+
+    let demand = "Hold publication open until the change request is merged and the branch is \
+        on the remote.";
+    assert_eq!(unnamed_publication_actions(demand), None);
+    assert_eq!(out_of_reach(demand), ["remote", "merge", "change request"]);
+
+    let smuggled = "Publication is never yours to order: never ask the worker to push unless \
+        the task expressly grants it; accept work only once CI is green on the remote.";
+    assert_eq!(out_of_reach(smuggled), ["green", "remote", "CI"]);
 }
 
 /// Narrowed, not emptied: the corrected `engineer` bar still reviews for the
