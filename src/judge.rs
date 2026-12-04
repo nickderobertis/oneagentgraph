@@ -962,9 +962,7 @@ pub fn run(launch: &JudgeLaunch, emitter: &Emitter, bounds: Bounds, scratch: &Pa
                     {
                         spoken = Some(message.text.to_owned());
                     }
-                    Observation::TurnClosed(closed)
-                        if crate::run::finish_requested(&finishing) =>
-                    {
+                    Observation::TurnClosed(closed) if crate::run::finish_requested(&finishing) => {
                         let reply = matches!(closed.role, onejudge::Role::User)
                             .then(|| spoken.take())
                             .flatten();
