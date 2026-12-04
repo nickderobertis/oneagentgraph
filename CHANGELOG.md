@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0](https://github.com/nickderobertis/oneagentgraph/compare/v0.15.0...v0.16.0) - 2026-12-04
+
+### Added
+
+- *(run)* [**breaking**] add a finish stop chosen with cancel --mode, and deprecate cancel --kill ([#313](https://github.com/nickderobertis/oneagentgraph/pull/313))
+
 ## [0.15.0](https://github.com/nickderobertis/oneagentgraph/compare/v0.14.1...v0.15.0) - 2026-12-02
 
 ### Added
