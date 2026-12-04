@@ -168,10 +168,6 @@ pub struct CancelArgs {
     /// How to stop it.
     #[arg(long, value_enum, default_value_t = CancelModeArg::Stop)]
     pub mode: CancelModeArg,
-    /// Deprecated spelling of `--mode kill`, kept until hosts have adopted
-    /// `--mode`; refused beside any `--mode`.
-    #[arg(long, hide = true, conflicts_with = "mode")]
-    pub kill: bool,
 }
 
 /// `cancel --mode`: the variants of [`crate::run::CancelMode`], spelled in lower

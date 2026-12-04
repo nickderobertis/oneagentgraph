@@ -3912,7 +3912,7 @@ fn the_documented_cli_names_every_command_the_binary_accepts() {
 
 /// `cancel --mode` names exactly `CancelMode`'s variants in lower case, each
 /// mapped to its namesake, and the contract states the enum, the signal file
-/// each mode writes, and the deprecated `--kill`.
+/// each mode writes, and that `--kill` was removed for `--mode kill`.
 #[test]
 fn the_documented_cancel_modes_are_the_library_modes_the_flag_maps_to() {
     use clap::ValueEnum as _;
@@ -3960,7 +3960,7 @@ fn the_documented_cancel_modes_are_the_library_modes_the_flag_maps_to() {
         "`<member>.finish`",
         "`cause: cancelled`",
         "defaulting to `stop`",
-        "**`--kill` is deprecated:**",
+        "**`--kill` was removed** in favour of `--mode kill`",
     ] {
         assert!(
             paragraph.contains(stated),

@@ -296,7 +296,7 @@ fn interrupt_requires_a_member_and_takes_the_redirection_either_way() {
 }
 
 /// `cancel --help` documents `--mode` with its three values and its `stop`
-/// default, and hides the deprecated `--kill`.
+/// default, and no longer lists the removed `--kill`.
 #[test]
 fn cancel_takes_an_optional_member_and_a_mode() {
     oneagentgraph()
