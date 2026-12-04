@@ -786,7 +786,7 @@ fn start_after_defers_a_paced_conversations_first_turn_and_zero_opens_it_in_the_
 /// The graph every hold-control journey below drives: a paced worker whose
 /// conversation the command judge continues, held long enough that a turn which
 /// opens "at once" is unmistakable, and whose run is otherwise over at its cap.
-fn held_worker(every: u64, max_turns: u32, settings: &str) -> String {
+pub(crate) fn held_worker(every: u64, max_turns: u32, settings: &str) -> String {
     paced_graph(
         &format!("{{every: {every}, start_after: 0}}"),
         settings,

@@ -165,9 +165,48 @@ pub struct CancelArgs {
     pub run: String,
     /// One member of it; omit to cancel the whole run.
     pub member: Option<String>,
-    /// Terminate rather than asking the member to stop.
-    #[arg(long)]
+    /// How to stop it.
+    #[arg(long, value_enum, default_value_t = CancelModeArg::Stop)]
+    pub mode: CancelModeArg,
+    /// Deprecated spelling of `--mode kill`, kept until hosts have adopted
+    /// `--mode`; refused beside any `--mode`.
+    #[arg(long, hide = true, conflicts_with = "mode")]
     pub kill: bool,
+}
+
+/// `cancel --mode`: the variants of [`crate::run::CancelMode`], spelled in lower
+/// case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum)]
+#[value(rename_all = "lowercase")]
+pub enum CancelModeArg {
+    /// Ask the member to stop where it stands.
+    Stop,
+    /// Stop it and reap its process tree.
+    Kill,
+    /// Let its live turn close, then end without opening another.
+    Finish,
+}
+
+impl From<CancelModeArg> for crate::run::CancelMode {
+    fn from(mode: CancelModeArg) -> Self {
+        match mode {
+            CancelModeArg::Stop => Self::Stop,
+            CancelModeArg::Kill => Self::Kill,
+            CancelModeArg::Finish => Self::Finish,
+        }
+    }
+}
+
+impl From<crate::run::CancelMode> for CancelModeArg {
+    /// The reverse of the mapping above, so a mode added to either enum and not
+    /// the other is a non-exhaustive `match` in one of the two.
+    fn from(mode: crate::run::CancelMode) -> Self {
+        match mode {
+            crate::run::CancelMode::Stop => Self::Stop,
+            crate::run::CancelMode::Kill => Self::Kill,
+            crate::run::CancelMode::Finish => Self::Finish,
+        }
+    }
 }
 
 /// `oneagentgraph interrupt`.

@@ -47,11 +47,34 @@ pub const SIGNAL_DIR: &str = "signals";
 /// The one signal the run writes rather than an operator: a paced two-party
 /// member's hold between turns runs on the engine's own thread, inside the
 /// observation sink, where the count of unfinished foreground members is not
-/// reachable — and the four things that already end such a hold are files in
-/// this directory, read from the member's scratch. So the fifth is one too. A
+/// reachable — and everything else that ends such a hold is a file in this
+/// directory, read from the member's scratch. So this is one too. A
 /// background paced member reads it at its next hold and ends its conversation
 /// there rather than opening another turn; a clock and a chain read the count.
 pub const QUIESCENT_FILE: &str = "quiescent";
+
+/// The file `cancel --mode stop|kill` leaves in [`SIGNAL_DIR`] for the whole
+/// run; `<member>.stop` addresses one member.
+pub(crate) const STOP_FILE: &str = "stop";
+
+/// The file `cancel --mode finish` leaves in [`SIGNAL_DIR`] for the whole run;
+/// `<member>.finish` addresses one member. Read where a turn closes and never
+/// by a watchdog, so a member asked to finish is never condemned for it.
+pub(crate) const FINISH_FILE: &str = "finish";
+
+/// Whether the member whose scratch is `scratch` — `<run>/members/<name>` — has
+/// been asked to finish, by the whole run's [`FINISH_FILE`] or its own.
+pub(crate) fn finish_requested(scratch: &Path) -> bool {
+    let (Some(name), Some(root)) = (scratch.file_name(), scratch.parent().and_then(Path::parent))
+    else {
+        return false;
+    };
+    let signals = root.join(SIGNAL_DIR);
+    signals.join(FINISH_FILE).exists()
+        || signals
+            .join(format!("{}.{FINISH_FILE}", name.to_string_lossy()))
+            .exists()
+}
 
 /// Where a run's merged NDJSON is always written, whatever `--output` renders.
 pub const EVENTS_FILE: &str = "events.jsonl";
@@ -334,7 +357,7 @@ pub struct Started {
 ///
 /// Obtain one with [`start`]. Envelopes are delivered in the same order and at
 /// the same flush boundary as [`run`] writes them, [`Running::cancel`] performs
-/// the whole-run equivalent of `oneagentgraph cancel --kill`, and
+/// the whole-run equivalent of `oneagentgraph cancel --mode kill`, and
 /// [`Running::wait`] returns the result the blocking entry point would return.
 pub struct Running {
     started: Started,
@@ -344,20 +367,29 @@ pub struct Running {
     root: PathBuf,
 }
 
-/// Whether cancellation only leaves a stop signal or also reaps live processes.
+/// How a cancellation stops what it addresses — `oneagentgraph cancel --mode`.
+///
+/// Exhaustive on purpose: the CLI's `--mode` value type maps onto this through
+/// one exhaustive `match`, so a mode added here and not there fails to compile
+/// rather than shipping a mode the command line cannot spell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelMode {
-    /// Write the stop signal and let the member observe it.
+    /// Write the stop signal and let the member observe it: a two-party member
+    /// is condemned where it stands, and a clock fires no further turn.
     Stop,
     /// Write the stop signal and reap the addressed process tree.
     Kill,
+    /// Write the finish signal: each addressed member lets its live turn close
+    /// and then ends, reported as cancelled, without opening another turn of
+    /// either party. Nothing is stopped mid-turn and nothing is reaped.
+    Finish,
 }
 
 /// One member of a run, addressed from outside it.
 ///
 /// A type rather than a `&str` for the reason [`RunId`] is one: the name is
 /// *joined onto the run's own directory* by everything that reaches a member out
-/// of band — the signal file [`signal`] writes, the scratch tree `cancel --kill`
+/// of band — the signal file [`signal`] writes, the scratch tree `cancel --mode kill`
 /// reaps, the `control.json` [`crate::control::interrupt`] reads an address out
 /// of — so a value carrying a separator or a parent reference would write or
 /// read outside that directory entirely. Parsing at the boundary is what makes
@@ -477,7 +509,7 @@ impl Running {
 
     /// Cancel the whole run and reap its live member process trees.
     ///
-    /// This is the library form of `oneagentgraph cancel RUN --kill`: it writes
+    /// This is the library form of `oneagentgraph cancel RUN --mode kill`: it writes
     /// the same stop signal and calls the same scratch-tree reaper. The return
     /// value is the number of processes signalled.
     ///
@@ -514,12 +546,15 @@ impl Running {
 /// CLI's `cancel` command.
 ///
 /// `root` is the already-resolved state directory for `run_id`. `scope` selects
-/// the whole run or one validated member. `mode` selects the CLI's `--kill`
-/// behavior.
+/// the whole run or one validated member. `mode` is the CLI's `--mode`: `Stop`
+/// and `Kill` write `<root>/signals/stop` (or `<member>.stop`) and `Kill` then
+/// reaps; `Finish` writes `<root>/signals/finish` (or `<member>.finish`) and
+/// reaps nothing. The answer is the number of processes signalled — `0` for
+/// every mode but `Kill`.
 ///
 /// # Errors
 ///
-/// [`Error::InvalidConfig`] when the stop signal cannot be written.
+/// [`Error::InvalidConfig`] when the signal cannot be written.
 pub fn cancel(
     root: &Path,
     run_id: &RunId,
@@ -531,11 +566,15 @@ pub fn cancel(
     std::fs::create_dir_all(&signals).map_err(|err| {
         Error::InvalidConfig(format!("cannot create {}: {err}", signals.display()))
     })?;
-    let stop = match member {
-        Some(member) => signals.join(format!("{member}.stop")),
-        None => signals.join("stop"),
+    let file = match mode {
+        CancelMode::Stop | CancelMode::Kill => STOP_FILE,
+        CancelMode::Finish => FINISH_FILE,
     };
-    std::fs::write(&stop, "stop")
+    let path = match member {
+        Some(member) => signals.join(format!("{member}.{file}")),
+        None => signals.join(file),
+    };
+    std::fs::write(&path, file)
         .map_err(|err| Error::InvalidConfig(format!("cannot signal run {run_id:?}: {err}")))?;
     Ok(if mode == CancelMode::Kill {
         match member {
@@ -2190,12 +2229,14 @@ fn cron(
     live: &Foreground,
     mut on_success: impl FnMut(),
 ) -> Option<Outcome> {
-    let stop = signals.join("stop");
+    let stop = signals.join(STOP_FILE);
     // A member-scoped `cancel` stops this member alone; the whole-run `stop`
     // above stops every one of them.
-    let own_stop = signals.join(format!("{name}.stop"));
+    let own_stop = signals.join(format!("{name}.{STOP_FILE}"));
     let trigger = signals.join(format!("{name}.trigger"));
-    let stopped = || stop.exists() || own_stop.exists();
+    // A finish fires nothing further either: the firing it found in flight ran
+    // to its end inside `member::run`, which reported it cancelled.
+    let stopped = || stop.exists() || own_stop.exists() || finish_requested(scratch);
     // The schedule's own `reset_on`, when it declares one — see
     // [`crate::resets`].
     let reset_on = crate::scheduled::of(scratch).and_then(|clocks| clocks.schedule_reset.clone());
@@ -3906,5 +3947,33 @@ mod tests {
         let not_a_directory = state.path().join("file");
         std::fs::write(&not_a_directory, "file").expect("plain file");
         assert!(cancel(&not_a_directory, &id, &CancelScope::run(), CancelMode::Stop).is_err());
+    }
+
+    /// A finish writes its own file, never the stop a watchdog condemns on, and
+    /// is read back from a member's scratch by the run's or its own name only.
+    #[test]
+    fn a_finish_writes_only_the_finish_signal_and_is_read_from_the_scratch() {
+        let state = tempfile::tempdir().expect("state");
+        let id = RunId::parse("run-1").expect("run id");
+        let scratch = |name: &str| state.path().join(MEMBERS_DIR).join(name);
+        assert!(!finish_requested(&scratch("worker")));
+        let member = CancelScope::member("worker").expect("member");
+        assert_eq!(
+            cancel(state.path(), &id, &member, CancelMode::Finish).expect("finish"),
+            0
+        );
+        let signals = state.path().join(SIGNAL_DIR);
+        assert_eq!(
+            std::fs::read_to_string(signals.join("worker.finish")).expect("signal"),
+            "finish"
+        );
+        assert!(!signals.join("worker.stop").exists());
+        assert!(finish_requested(&scratch("worker")));
+        assert!(!finish_requested(&scratch("reporter")));
+        cancel(state.path(), &id, &CancelScope::run(), CancelMode::Finish).expect("finish");
+        assert!(signals.join("finish").exists());
+        assert!(!signals.join("stop").exists());
+        assert!(finish_requested(&scratch("reporter")));
+        assert!(!finish_requested(Path::new("/")));
     }
 }

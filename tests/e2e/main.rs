@@ -24,6 +24,12 @@ mod dispatch;
 mod events;
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] on the terms
 // the declaration above `background` states: this crate has exactly one e2e
+// target, and these journeys cost what the `two_party` journeys beside them
+// cost — one short run of the same doubled harness each, in parallel.
+mod finish;
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] on the terms
+// the declaration above `background` states: this crate has exactly one e2e
 // target, and this journey costs what its siblings do — one short run of the
 // same doubled harness under a trace, about half a second.
 #[cfg(target_os = "linux")]
@@ -289,13 +295,20 @@ fn interrupt_requires_a_member_and_takes_the_redirection_either_way() {
         .stderr(predicate::str::contains("MEMBER"));
 }
 
+/// `cancel --help` documents `--mode` with its three values and its `stop`
+/// default, and hides the deprecated `--kill`.
 #[test]
-fn cancel_takes_an_optional_member_and_the_kill_flag() {
+fn cancel_takes_an_optional_member_and_a_mode() {
     oneagentgraph()
         .args(["cancel", "--help"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("--kill"))
+        .stdout(predicate::str::contains("--mode <MODE>"))
+        .stdout(predicate::str::contains("- stop:"))
+        .stdout(predicate::str::contains("- kill:"))
+        .stdout(predicate::str::contains("- finish:"))
+        .stdout(predicate::str::contains("[default: stop]"))
+        .stdout(predicate::str::contains("--kill").not())
         .stdout(predicate::str::contains("MEMBER"));
 }
 

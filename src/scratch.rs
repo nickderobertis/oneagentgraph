@@ -575,7 +575,7 @@ mod platform {
     /// The "or below" is what makes a *run* answerable for its members. A member
     /// is stamped with its own scratch, `<run>/members/<name>`, and nothing is
     /// ever stamped with the run directory itself — so an exact match asked
-    /// `cancel RUN --kill` to find processes that by construction do not exist,
+    /// `cancel RUN --mode kill` to find processes that by construction do not exist,
     /// and it reported a cancelled run while every member kept going. The
     /// comparison is on path components, not bytes: `<run>-2` is not below
     /// `<run>`.
@@ -1453,7 +1453,7 @@ mod platform {
     /// process tree belongs to.
     ///
     /// A job object is reachable by name, and this is where the name is written —
-    /// the thing that lets a *second* process (an operator's `cancel --kill`)
+    /// the thing that lets a *second* process (an operator's `cancel --mode kill`)
     /// find the tree a first one launched. It sits beside `owner.lock` for the
     /// same reason: the scratch directory is the run's own record of itself.
     const OWNER_JOB_FILE: &str = "owner.job";
@@ -1594,7 +1594,7 @@ mod platform {
     ///
     /// The "or below" is what makes a *run* answerable for its members: a member
     /// is grouped under its own scratch, `<run>/members/<name>`, and nothing is
-    /// ever grouped under the run directory itself — so `cancel RUN --kill` has
+    /// ever grouped under the run directory itself — so `cancel RUN --mode kill` has
     /// to reach a group recorded beneath the one it was given.
     pub fn stamped_for(stamp: &str) -> Vec<ProcessIdentity> {
         // Asking, not acting: a handle opened for `JOB_OBJECT_QUERY` alone

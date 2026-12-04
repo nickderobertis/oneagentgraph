@@ -752,7 +752,7 @@ fn a_cancel_reaps_a_compaction_still_in_flight() {
 
     journey
         .workspace
-        .run(&["cancel", &running, "alpha", "--kill"])
+        .run(&["cancel", &running, "alpha", "--mode", "kill"])
         .expect_code(0);
 
     until("the compaction to be reaped", || {
