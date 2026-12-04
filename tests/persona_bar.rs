@@ -218,7 +218,6 @@ fn is_publication_rule(flowing_paragraph: &str) -> bool {
         .all(|marker| uses(flowing_paragraph, marker))
 }
 
-/// The paragraph of `clause` that is its publication-ownership rule, if any.
 fn publication_rule(clause: &str) -> Option<String> {
     paragraphs(clause)
         .map(flowing)
