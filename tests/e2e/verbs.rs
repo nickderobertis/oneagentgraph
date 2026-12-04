@@ -781,12 +781,12 @@ fn cancel_refuses_an_unknown_mode_without_signalling() {
     );
 }
 
-/// The deprecated `--kill` still reaps a live run exactly as `--mode kill`
-/// does, and says once, on stderr, to spell it `--mode kill`; beside any
-/// `--mode` it is a usage error refused before a signal is written. The one
-/// journey that spells it, until a later release removes it.
+/// The removed `--kill`, for the whole run or one member of it, is refused as
+/// any unknown argument is — a usage error, exit 2 — before a signal is written
+/// or a process reaped, while `--mode kill` still reaps the live run and reports
+/// how many processes it signalled.
 #[test]
-fn the_deprecated_kill_flag_still_reaps_and_names_mode_kill_in_its_place() {
+fn the_removed_kill_flag_is_refused_and_mode_kill_still_reaps() {
     let workspace = Workspace::new();
     let began = workspace.at("began");
     let mut child = workspace.spawn_with(
@@ -811,17 +811,18 @@ fn the_deprecated_kill_flag_still_reaps_and_names_mode_kill_in_its_place() {
     until("the member's harness to be stamped", || stamped() > 0);
 
     let before = signals(&workspace, &id);
-    for mode in ["stop", "kill", "finish"] {
-        let refused = workspace.run(&["cancel", &id, "--kill", "--mode", mode]);
+    for argv in [
+        vec!["cancel", id.as_str(), "--kill"],
+        vec!["cancel", id.as_str(), "worker", "--kill"],
+    ] {
+        let refused = workspace.run(&argv);
         refused.expect_code(2);
         assert!(
-            refused
-                .stderr
-                .contains("'--kill' cannot be used with '--mode"),
-            "{mode}: {}",
+            refused.stderr.contains("unexpected argument '--kill'"),
+            "{argv:?}: {}",
             refused.stderr
         );
-        assert!(refused.stdout.is_empty(), "{mode}: {}", refused.stdout);
+        assert!(refused.stdout.is_empty(), "{argv:?}: {}", refused.stdout);
     }
     assert_eq!(
         signals(&workspace, &id),
@@ -830,7 +831,7 @@ fn the_deprecated_kill_flag_still_reaps_and_names_mode_kill_in_its_place() {
     );
     assert!(stamped() > 0, "a refused cancel reaped the live turn");
 
-    let killed = workspace.run(&["cancel", &id, "--kill"]);
+    let killed = workspace.run(&["cancel", &id, "--mode", "kill"]);
     killed.expect_code(0);
     let signalled: usize = killed
         .stdout
@@ -840,10 +841,7 @@ fn the_deprecated_kill_flag_still_reaps_and_names_mode_kill_in_its_place() {
         .and_then(|count| count.parse().ok())
         .unwrap_or_else(|| panic!("an unexpected answer: {}", killed.stdout));
     assert!(signalled > 0, "{}", killed.stdout);
-    assert_eq!(
-        killed.stderr,
-        "oneagentgraph: `--kill` is deprecated; use `--mode kill` in its place\n"
-    );
+    assert!(killed.stderr.is_empty(), "{}", killed.stderr);
     until("the reaped tree to be gone", || stamped() == 0);
     assert!(signals(&workspace, &id).contains("stop"));
 

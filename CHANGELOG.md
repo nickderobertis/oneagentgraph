@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- *(run)* [**breaking**] add a finish stop chosen with cancel --mode, and deprecate cancel --kill ([#313](https://github.com/nickderobertis/oneagentgraph/pull/313))
+- *(run)* [**breaking**] deprecate the `--kill` flag, in favour of a `--mode` flag on cancel that also adds a finish stop ([#313](https://github.com/nickderobertis/oneagentgraph/pull/313))
 
 ## [0.15.0](https://github.com/nickderobertis/oneagentgraph/compare/v0.14.1...v0.15.0) - 2026-12-02
 
