@@ -14,8 +14,9 @@
 //! * the effective `onejudge.yaml` each real two-party member writes — every one
 //!   in the host's graphs, and the node-scope worker under each host persona —
 //!   reads back through the linked onejudge to the `Config` the text written
-//!   before the move reads to, and — none of them naming a required skill —
-//!   carries no `required_skills` key.
+//!   before the move reads to; and, none of them naming a required skill, is
+//!   byte for byte the text `effective-bytes/` records it writing before
+//!   `required_skills` existed.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
@@ -232,11 +233,58 @@ fn place(recorded: &str, placeholder: &str, dir: &Path) -> String {
         + "\n"
 }
 
+/// Hold `written` to `baseline`, the text this member wrote at the commit
+/// before `required_skills` existed, byte for byte.
+///
+/// Only a line carrying an invocation's own path is placed before it is
+/// compared. Such a line is one `key: path` scalar, and the serializer may quote
+/// a native Windows path where the recorded `/` one is plain — so there it is
+/// held to the same indentation, key and path rather than to its spelling.
+/// Every other line is compared raw on every platform.
+fn assert_same_bytes(file: &str, written: &str, baseline: &str, scratch: &Path, graph_dir: &Path) {
+    let case_scratch = format!("{SCRATCH}/{}", file.trim_end_matches(".yaml"));
+    let host_graphs = format!("{HOST}/graphs");
+    let mut written_lines = written.split('\n');
+    for (number, recorded) in baseline.split('\n').enumerate() {
+        let now = written_lines
+            .next()
+            .unwrap_or_else(|| panic!("{file}: ends before line {} of its baseline", number + 1));
+        let at = format!("{file}:{}", number + 1);
+        if !recorded.contains(SCRATCH) && !recorded.contains(HOST) {
+            assert_eq!(now, recorded, "{at}: no longer byte-identical");
+            continue;
+        }
+        let placed = place(recorded, &case_scratch, scratch);
+        let placed = place(placed.trim_end_matches('\n'), &host_graphs, graph_dir);
+        let placed = placed.trim_end_matches('\n');
+        assert!(
+            !placed.contains(SCRATCH) && !placed.contains(HOST),
+            "{at}: a recorded path this test does not place"
+        );
+        if cfg!(unix) {
+            assert_eq!(now, placed, "{at}: no longer byte-identical");
+        }
+        let indent = |line: &str| line.len() - line.trim_start().len();
+        assert_eq!(indent(now), indent(placed), "{at}: indentation moved");
+        let read = |line: &str| -> Value {
+            oneagentgraph::yaml::from_str(line.trim())
+                .unwrap_or_else(|err| panic!("{at}: {line:?} is not one mapping line ({err})"))
+        };
+        assert_eq!(read(now), read(placed), "{at}: another key or path");
+    }
+    let extra: Vec<&str> = written_lines.collect();
+    assert!(
+        extra.is_empty(),
+        "{file}: lines past its baseline: {extra:?}"
+    );
+}
+
 #[test]
 fn every_real_two_party_members_config_reads_back_to_what_it_did_before() {
     let host = host();
     let scratch_root = tempfile::tempdir().expect("a scratch root");
     let recorded_dir = root().join("tests/yaml-corpus/effective");
+    let baseline_dir = root().join("tests/yaml-corpus/effective-bytes");
     let mut compared = BTreeSet::new();
     for case in cases() {
         let scratch = scratch_root
@@ -281,14 +329,11 @@ fn every_real_two_party_members_config_reads_back_to_what_it_did_before() {
             "{}: a recorded path this test does not place",
             case.file
         );
-        // None of these members names a required skill, so none composes the
-        // key: the config each writes is the one it wrote before the field
-        // existed, which the reading below holds to the recorded text.
-        assert!(
-            !written.contains("required_skills"),
-            "{}: a member naming no skills composed a `required_skills` key",
-            case.file
-        );
+        // None of these members names a required skill, so each writes the
+        // text it wrote before the field existed.
+        let baseline = std::fs::read_to_string(baseline_dir.join(&case.file))
+            .unwrap_or_else(|err| panic!("{}: no byte baseline ({err})", case.file));
+        assert_same_bytes(&case.file, &written, &baseline, &scratch, &graph_dir);
         assert_eq!(
             onejudge_reads(&written, &format!("{} as written now", case.file)),
             onejudge_reads(&before, &format!("{} as written before", case.file)),
@@ -304,5 +349,13 @@ fn every_real_two_party_members_config_reads_back_to_what_it_did_before() {
     assert_eq!(
         compared, recorded,
         "a recorded config no case wrote, or the reverse"
+    );
+    let baselines: BTreeSet<String> = std::fs::read_dir(&baseline_dir)
+        .expect("the byte baselines")
+        .map(|entry| entry.unwrap().file_name().to_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        compared, baselines,
+        "a byte baseline no case wrote, or the reverse"
     );
 }

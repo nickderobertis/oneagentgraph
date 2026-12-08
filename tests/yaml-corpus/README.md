@@ -51,3 +51,15 @@ through the production parse and `to_value`/`from_value` hop, personas through
   on the block that runs the worker side. It is how a member's worker side is
   pinned since onejudge 0.22, and it replaced the worker-side `--config` the
   member's spawn used to append, which no `onejudge.yaml` carried.
+
+## Byte baselines
+
+`effective-bytes/` holds the same members' `onejudge.yaml`, one file per file in
+`effective/`, as this crate wrote each at `8575cd3` (v0.17.0) — the commit
+before a two-party member could name `required_skills`. `effective/` cannot
+serve as this: its text predates the serde-saphyr writer, so it differs from
+what the crate writes in blank-line whitespace and key order, and is held by
+what onejudge reads from it. These files are held byte for byte, so a member
+naming no skills composes exactly the config it did. The same two placeholders
+stand for the scratch root and this directory's `host/` path, and only a line
+carrying one is placed before it is compared.
