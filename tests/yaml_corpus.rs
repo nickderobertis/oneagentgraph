@@ -14,7 +14,9 @@
 //! * the effective `onejudge.yaml` each real two-party member writes — every one
 //!   in the host's graphs, and the node-scope worker under each host persona —
 //!   reads back through the linked onejudge to the `Config` the text written
-//!   before the move reads to.
+//!   before the move reads to; and, none of them naming a required skill, is
+//!   byte for byte the text `effective-bytes/` records it writing before
+//!   `required_skills` existed.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
@@ -231,11 +233,92 @@ fn place(recorded: &str, placeholder: &str, dir: &Path) -> String {
         + "\n"
 }
 
+/// `baseline` with each invocation's own path spelled as the writer spells it
+/// here, and not one other byte touched.
+///
+/// A recorded path is the placeholder and the tail beneath it, running to the
+/// end of its line. What replaces it is the path the crate hands the writer —
+/// `dir` as this platform displays it, then the tail with every `/` as this
+/// platform's separator — written as a plain scalar, which is how the writer
+/// spells a native path on either platform
+/// (`the_writer_spells_a_native_path_of_either_platform_plain`). Everything
+/// before the placeholder — indentation, key, the space after the colon — and
+/// every line carrying no placeholder, line endings included, stays as recorded.
+fn place_bytes(baseline: &str, placeholder: &str, dir: &Path) -> String {
+    baseline
+        .split('\n')
+        .map(|line| match line.split_once(placeholder) {
+            Some((head, tail)) => format!(
+                "{head}{}{}",
+                dir.display(),
+                tail.replace('/', MAIN_SEPARATOR_STR)
+            ),
+            None => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Hold `written` to `baseline`, the text this member wrote at the commit
+/// before `required_skills` existed, byte for byte on every platform.
+///
+/// Only the scratch and host paths are substituted; the whole text is then
+/// compared as it stands, with no line read, trimmed or reflowed first.
+fn assert_same_bytes(file: &str, written: &str, baseline: &str, scratch: &Path, graph_dir: &Path) {
+    let case_scratch = format!("{SCRATCH}/{}", file.trim_end_matches(".yaml"));
+    let expected = place_bytes(baseline, &case_scratch, scratch);
+    let expected = place_bytes(&expected, &format!("{HOST}/graphs"), graph_dir);
+    assert!(
+        !expected.contains(SCRATCH) && !expected.contains(HOST),
+        "{file}: a recorded path this test does not place"
+    );
+    if written != expected {
+        let line = written
+            .split('\n')
+            .zip(expected.split('\n'))
+            .position(|(now, recorded)| now != recorded)
+            .map_or_else(
+                || "one ends where the other goes on".to_string(),
+                |at| format!("first at line {}", at + 1),
+            );
+        assert_eq!(
+            written, expected,
+            "{file}: no longer byte-identical to its baseline ({line})"
+        );
+    }
+}
+
+/// The spelling `place_bytes` substitutes: the writer emits a native path as a
+/// plain scalar, unquoted and unescaped, whichever platform's shape it has — a
+/// drive letter's colon, backslashes, a verbatim `\\?\` prefix and the mixed
+/// separators of a host path joined onto a `/` tail included. Held here on
+/// every platform, so the Windows spelling is proven where no Windows path is
+/// ever written.
+#[test]
+fn the_writer_spells_a_native_path_of_either_platform_plain() {
+    for path in [
+        "/tmp/.tmpAb12/node-scope.worker/oneharness.judge.toml",
+        r"C:\Users\runneradmin\AppData\Local\Temp\.tmpAb12\node-scope.worker\oneharness.toml",
+        r"\\?\C:\Users\RUNNER~1\AppData\Local\Temp\.tmpAb12\planner.worker\judge-reviewer.toml",
+        r"D:\a\oneagentgraph\tests/yaml-corpus/host\graphs\..\config\plan-checklist.llmlint.yml",
+    ] {
+        let nested = std::collections::BTreeMap::from([(
+            "provider",
+            std::collections::BTreeMap::from([("judge_config", path)]),
+        )]);
+        assert_eq!(
+            oneagentgraph::yaml::to_string(&nested).expect("a mapping writes"),
+            format!("provider:\n  judge_config: {path}\n"),
+        );
+    }
+}
+
 #[test]
 fn every_real_two_party_members_config_reads_back_to_what_it_did_before() {
     let host = host();
     let scratch_root = tempfile::tempdir().expect("a scratch root");
     let recorded_dir = root().join("tests/yaml-corpus/effective");
+    let baseline_dir = root().join("tests/yaml-corpus/effective-bytes");
     let mut compared = BTreeSet::new();
     for case in cases() {
         let scratch = scratch_root
@@ -280,6 +363,11 @@ fn every_real_two_party_members_config_reads_back_to_what_it_did_before() {
             "{}: a recorded path this test does not place",
             case.file
         );
+        // None of these members names a required skill, so each writes the
+        // text it wrote before the field existed.
+        let baseline = std::fs::read_to_string(baseline_dir.join(&case.file))
+            .unwrap_or_else(|err| panic!("{}: no byte baseline ({err})", case.file));
+        assert_same_bytes(&case.file, &written, &baseline, &scratch, &graph_dir);
         assert_eq!(
             onejudge_reads(&written, &format!("{} as written now", case.file)),
             onejudge_reads(&before, &format!("{} as written before", case.file)),
@@ -295,5 +383,13 @@ fn every_real_two_party_members_config_reads_back_to_what_it_did_before() {
     assert_eq!(
         compared, recorded,
         "a recorded config no case wrote, or the reverse"
+    );
+    let baselines: BTreeSet<String> = std::fs::read_dir(&baseline_dir)
+        .expect("the byte baselines")
+        .map(|entry| entry.unwrap().file_name().to_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        compared, baselines,
+        "a byte baseline no case wrote, or the reverse"
     );
 }

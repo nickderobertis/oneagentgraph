@@ -1353,9 +1353,9 @@ dependencies = [
 
 [[package]]
 name = "oneharness-core"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a4f660a3f405429a5aeee8b7dbd0e858498300865d82a4f085d83d966b0ee23"
+checksum = "0f17e4b00ce03bed8e8f1582511d4f7dc6a05c47ffe30410a24818830403a3db"
 dependencies = [
  "fs2",
  "jsonschema 0.33.0",
@@ -1364,6 +1364,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "toml",
  "uuid",
@@ -1374,9 +1375,9 @@ dependencies = [
 
 [[package]]
 name = "onejudge"
-version = "0.25.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66045d931a3c22b55158b4eb81bc23f15701bd57e63e7c8e3a7163c5ab6f44d5"
+checksum = "c96e4c1e35b5abc4530d39a527ef898e484b2a92c9fc2a1b80f02bbdf0464a42"
 dependencies = [
  "clap",
  "oneharness-core",
@@ -1966,10 +1967,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
  "indexmap",
  "itoa",
  "memchr",

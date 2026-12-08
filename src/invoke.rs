@@ -377,6 +377,7 @@ fn onejudge(
     if let Some(thresholds) = member.idle_compact {
         idle_compact_over(map, thresholds);
     }
+    required_skills_over(map, &member.required_skills);
 
     let config_path = context.scratch.join(ONEJUDGE_CONFIG_FILE);
     let rendered = crate::yaml::to_string(&effective).map_err(|err| {
@@ -436,6 +437,16 @@ fn idle_compact_over(
         _ => {
             config.insert("idle_compact".into(), Value::Object(set));
         }
+    }
+}
+
+/// Write a member's `required_skills` over the effective config's own.
+///
+/// An empty list writes nothing, so a member naming none composes the config it
+/// always did — and keeps a list its base config names.
+fn required_skills_over(config: &mut serde_json::Map<String, Value>, skills: &[String]) {
+    if !skills.is_empty() {
+        config.insert("required_skills".into(), serde_json::json!(skills));
     }
 }
 
@@ -502,6 +513,9 @@ pub(crate) fn bar(
         if let Some(Value::Object(user)) = map.get_mut("user") {
             user.remove("max_turns");
         }
+        // Part of the bar: onejudge adds a clause per required skill to the
+        // completion criterion and names each to every judge.
+        required_skills_over(map, &member.required_skills);
     }
     let mut routing = Vec::with_capacity(member.judge.len());
     let mut llmlint = Vec::new();

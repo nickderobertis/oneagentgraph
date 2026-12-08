@@ -60,7 +60,7 @@ example declares is not a second source: `tests/contract.rs`'s
 `the_readme_graph_uses_the_current_schema_version` holds this line to
 `config::SCHEMA_VERSION`, so the example cannot drift from the schema. -->
 ```yaml
-version: 12
+version: 13
 name: node-scope
 members:
   worker:
@@ -75,6 +75,7 @@ members:
         diff_base: origin/main
       - command: [./scripts/checks]
     mode: bypass
+    required_skills: [run-e2e]        # repository skills this worker must use; requires version: 13
     scheduled_notes:                  # timed notes into the conversation, each on its own clock
       - id: progress-report
         every: 1800
@@ -103,6 +104,16 @@ earlier versions defined, which is now refused with no compatibility path.
 > output by [`just screenshots`](screenshots/AGENTS.md) and hash-gated by
 > [screencomp](https://github.com/nickderobertis/screencomp) — so they cannot
 > drift away from what the binary prints.
+
+A two-party member's `required_skills` names the repository skills its worker
+must use — `.agents/skills/<name>/SKILL.md` or `.claude/skills/<name>/SKILL.md`,
+found from the member's worktree. onejudge delivers each into every worker turn
+through oneharness, points the judge at it, and records it in the member's
+report. The field is empty by default and needs graph schema `version: 13`;
+`--set 'members.<name>.required_skills=["run-e2e","migrate"]'` names a run's own
+list in place of the graph's. A misnamed skill is refused when the graph loads,
+one the worktree lacks before the worker's first turn, and a persona cannot set
+the field: it belongs to a member's job, not to a role.
 
 A two-party member's `judge:` is a list of sides judged as one panel — a
 harness reviewer, an `llmlint` run over the worker's tree, and a repository's

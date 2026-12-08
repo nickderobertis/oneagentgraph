@@ -58,6 +58,7 @@ carry.
 | `session` | the run names the session, and every member of it shares one |
 | `task` | the task comes from the member's own `task:`, or from the run's `--task` |
 | `skill` | a relative skill path is resolved against the directory of the config naming it, which for a member is its base config — so name it there |
+| `required_skills` | the skills a worker must use belong to one member's job, not to a role — name them in the member's own `required_skills:` in the graph, or per run with `--set members.<name>.required_skills=[...]` |
 
 That table is `oneagentgraph::persona::MEMBER_OWNED`, which is what the crate
 refuses from; `tests/persona_format.rs` fails when the two stop agreeing, so a
