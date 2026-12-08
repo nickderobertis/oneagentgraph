@@ -322,7 +322,6 @@ fn the_current_graph_golden_is_exactly_what_this_build_reads_and_writes() {
     assert_eq!(idle.agent_above_tokens.map(u64::from), Some(200_000));
     assert_eq!(idle.supervisor_above_tokens.map(u64::from), Some(400_000));
 
-    // The required skills this version added, read back in the order written.
     assert_eq!(worker.required_skills, ["run-e2e", "migrate"]);
 }
 

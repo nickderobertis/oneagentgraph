@@ -31,10 +31,8 @@ use serde_json::Value;
 
 use crate::support::{fake_harness, graph_with, Run, Workspace, BASE, FAKE_HARNESS_KEY, NO_ENV};
 
-/// What the planted `run-e2e` skill tells its reader.
 const RUN_E2E_BODY: &str = "Drive the compiled binary; never call main in process.";
 
-/// What the planted `migrate` skill tells its reader.
 const MIGRATE_BODY: &str = "Every migration ships with the query that reverses it.";
 
 /// Plant skill `name` under `root`, in the skills directory `skills_root`
@@ -109,7 +107,6 @@ fn recording_workspace() -> (Workspace, PathBuf, PathBuf, String) {
     (workspace, worker, supervisor, task)
 }
 
-/// `run` of the workspace's graph against `task`, with `extra` flags.
 fn run(workspace: &Workspace, task: &str, extra: &[&str]) -> Run {
     let dir = workspace.dir().display().to_string();
     let mut args = vec!["run", "./graph.yaml", "--task", task, "--dir", &dir];
@@ -249,6 +246,45 @@ fn a_graphs_own_list_is_delivered_and_a_run_replaces_it_whole() {
             .member_file("worker", "onejudge.yaml")
             .contains("required_skills"),
         "a member naming no skills composed a `required_skills` key"
+    );
+}
+
+/// A list the member's base config names stands for a member naming none, and
+/// a member's own list replaces it rather than adding to it.
+#[test]
+fn a_base_configs_own_list_stands_until_the_member_names_one() {
+    let (workspace, worker_prompts, _, task) = recording_workspace();
+    plant_skill(&workspace.dir(), ".claude/skills", "run-e2e", RUN_E2E_BODY);
+    plant_skill(&workspace.dir(), ".claude/skills", "migrate", MIGRATE_BODY);
+    let base = workspace.read("base.yaml");
+    workspace.write("base.yaml", &format!("{base}required_skills: [run-e2e]\n"));
+    let names = |run: &Run| -> Vec<Value> {
+        report(run)["required_skills"]
+            .as_array()
+            .expect("the report records the conversation's skills")
+            .iter()
+            .map(|skill| skill["name"].clone())
+            .collect()
+    };
+
+    let inherited = run(&workspace, &task, &[]);
+    inherited.expect_code(0);
+    assert_eq!(names(&inherited), ["run-e2e"]);
+    let handed = std::fs::read_to_string(&worker_prompts).expect("recorded");
+    assert!(handed.contains(RUN_E2E_BODY), "{handed}");
+
+    std::fs::remove_file(&worker_prompts).expect("the first run's recording");
+    let replaced = run(
+        &workspace,
+        &task,
+        &["--set", r#"members.worker.required_skills=["migrate"]"#],
+    );
+    replaced.expect_code(0);
+    assert_eq!(names(&replaced), ["migrate"]);
+    let handed = std::fs::read_to_string(&worker_prompts).expect("recorded");
+    assert!(
+        handed.contains(MIGRATE_BODY) && !handed.contains(RUN_E2E_BODY),
+        "{handed}"
     );
 }
 
