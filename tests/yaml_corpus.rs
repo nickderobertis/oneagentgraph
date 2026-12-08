@@ -233,50 +233,84 @@ fn place(recorded: &str, placeholder: &str, dir: &Path) -> String {
         + "\n"
 }
 
-/// Hold `written` to `baseline`, the text this member wrote at the commit
-/// before `required_skills` existed, byte for byte.
+/// `baseline` with each invocation's own path spelled as the writer spells it
+/// here, and not one other byte touched.
 ///
-/// Only a line carrying an invocation's own path is placed before it is
-/// compared. Such a line is one `key: path` scalar, and the serializer may quote
-/// a native Windows path where the recorded `/` one is plain — so there it is
-/// held to the same indentation, key and path rather than to its spelling.
-/// Every other line is compared raw on every platform.
+/// A recorded path is the placeholder and the tail beneath it, running to the
+/// end of its line. What replaces it is the path the crate hands the writer —
+/// `dir` as this platform displays it, then the tail with every `/` as this
+/// platform's separator — written as a plain scalar, which is how the writer
+/// spells a native path on either platform
+/// (`the_writer_spells_a_native_path_of_either_platform_plain`). Everything
+/// before the placeholder — indentation, key, the space after the colon — and
+/// every line carrying no placeholder, line endings included, stays as recorded.
+fn place_bytes(baseline: &str, placeholder: &str, dir: &Path) -> String {
+    baseline
+        .split('\n')
+        .map(|line| match line.split_once(placeholder) {
+            Some((head, tail)) => format!(
+                "{head}{}{}",
+                dir.display(),
+                tail.replace('/', MAIN_SEPARATOR_STR)
+            ),
+            None => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Hold `written` to `baseline`, the text this member wrote at the commit
+/// before `required_skills` existed, byte for byte on every platform.
+///
+/// Only the scratch and host paths are substituted; the whole text is then
+/// compared as it stands, with no line read, trimmed or reflowed first.
 fn assert_same_bytes(file: &str, written: &str, baseline: &str, scratch: &Path, graph_dir: &Path) {
     let case_scratch = format!("{SCRATCH}/{}", file.trim_end_matches(".yaml"));
-    let host_graphs = format!("{HOST}/graphs");
-    let mut written_lines = written.split('\n');
-    for (number, recorded) in baseline.split('\n').enumerate() {
-        let now = written_lines
-            .next()
-            .unwrap_or_else(|| panic!("{file}: ends before line {} of its baseline", number + 1));
-        let at = format!("{file}:{}", number + 1);
-        if !recorded.contains(SCRATCH) && !recorded.contains(HOST) {
-            assert_eq!(now, recorded, "{at}: no longer byte-identical");
-            continue;
-        }
-        let placed = place(recorded, &case_scratch, scratch);
-        let placed = place(placed.trim_end_matches('\n'), &host_graphs, graph_dir);
-        let placed = placed.trim_end_matches('\n');
-        assert!(
-            !placed.contains(SCRATCH) && !placed.contains(HOST),
-            "{at}: a recorded path this test does not place"
-        );
-        if cfg!(unix) {
-            assert_eq!(now, placed, "{at}: no longer byte-identical");
-        }
-        let indent = |line: &str| line.len() - line.trim_start().len();
-        assert_eq!(indent(now), indent(placed), "{at}: indentation moved");
-        let read = |line: &str| -> Value {
-            oneagentgraph::yaml::from_str(line.trim())
-                .unwrap_or_else(|err| panic!("{at}: {line:?} is not one mapping line ({err})"))
-        };
-        assert_eq!(read(now), read(placed), "{at}: another key or path");
-    }
-    let extra: Vec<&str> = written_lines.collect();
+    let expected = place_bytes(baseline, &case_scratch, scratch);
+    let expected = place_bytes(&expected, &format!("{HOST}/graphs"), graph_dir);
     assert!(
-        extra.is_empty(),
-        "{file}: lines past its baseline: {extra:?}"
+        !expected.contains(SCRATCH) && !expected.contains(HOST),
+        "{file}: a recorded path this test does not place"
     );
+    if written != expected {
+        let line = written
+            .split('\n')
+            .zip(expected.split('\n'))
+            .position(|(now, recorded)| now != recorded)
+            .map_or_else(
+                || "one ends where the other goes on".to_string(),
+                |at| format!("first at line {}", at + 1),
+            );
+        assert_eq!(
+            written, expected,
+            "{file}: no longer byte-identical to its baseline ({line})"
+        );
+    }
+}
+
+/// The spelling `place_bytes` substitutes: the writer emits a native path as a
+/// plain scalar, unquoted and unescaped, whichever platform's shape it has — a
+/// drive letter's colon, backslashes, a verbatim `\\?\` prefix and the mixed
+/// separators of a host path joined onto a `/` tail included. Held here on
+/// every platform, so the Windows spelling is proven where no Windows path is
+/// ever written.
+#[test]
+fn the_writer_spells_a_native_path_of_either_platform_plain() {
+    for path in [
+        "/tmp/.tmpAb12/node-scope.worker/oneharness.judge.toml",
+        r"C:\Users\runneradmin\AppData\Local\Temp\.tmpAb12\node-scope.worker\oneharness.toml",
+        r"\\?\C:\Users\RUNNER~1\AppData\Local\Temp\.tmpAb12\planner.worker\judge-reviewer.toml",
+        r"D:\a\oneagentgraph\tests/yaml-corpus/host\graphs\..\config\plan-checklist.llmlint.yml",
+    ] {
+        let nested = std::collections::BTreeMap::from([(
+            "provider",
+            std::collections::BTreeMap::from([("judge_config", path)]),
+        )]);
+        assert_eq!(
+            oneagentgraph::yaml::to_string(&nested).expect("a mapping writes"),
+            format!("provider:\n  judge_config: {path}\n"),
+        );
+    }
 }
 
 #[test]

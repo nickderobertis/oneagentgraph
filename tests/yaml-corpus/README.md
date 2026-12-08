@@ -61,5 +61,7 @@ serve as this: its text predates the serde-saphyr writer, so it differs from
 what the crate writes in blank-line whitespace and key order, and is held by
 what onejudge reads from it. These files are held byte for byte, so a member
 naming no skills composes exactly the config it did. The same two placeholders
-stand for the scratch root and this directory's `host/` path, and only a line
-carrying one is placed before it is compared.
+stand for the scratch root and this directory's `host/` path. Only those are
+substituted, each by the native path spelled as the writer spells it — a plain
+scalar on every platform — and the whole text is then compared byte for byte,
+on every platform alike.
