@@ -869,7 +869,9 @@ const RESERVED_LABELS: &[&str] = &["run_id", "member", "persona"];
 /// an operator asked for and one on the model they thought they asked for.
 ///
 /// A segment addressing a list is its zero-based index, so one judge of a panel
-/// is `members.<name>.judge.<index>.<field>`. An absent parent is created as an
+/// is `members.<name>.judge.<index>.<field>`. A path naming a list itself takes
+/// the whole list, written as a JSON array:
+/// `members.<name>.required_skills=["a","b"]`. An absent parent is created as an
 /// empty mapping when the schema accepts one there — an optional block every
 /// field of which is optional, or a pass-through `judge_settings` or `settings`
 /// mapping — so a key reaches such a mapping whether or not the graph wrote it.
@@ -922,6 +924,18 @@ pub fn apply_overrides(document: &mut Value, overrides: &[Override]) -> Result<(
                 Value::Bool(_) => value.parse::<bool>().map(Value::from).map_err(|_| {
                     Error::InvalidConfig(format!("--set {path}={value:?}: not a boolean"))
                 })?,
+                // A list the graph wrote is replaced whole by the list the
+                // text spells — `required_skills=["a","b"]` — as an absent one
+                // is populated below; what its elements have to be is the
+                // schema's to say when the document is read.
+                Value::Array(_) => crate::yaml::from_str::<Value>(value)
+                    .ok()
+                    .filter(Value::is_array)
+                    .ok_or_else(|| {
+                        Error::InvalidConfig(format!(
+                            "--set {path}={value:?}: not a list, as in [\"a\",\"b\"]"
+                        ))
+                    })?,
                 _ => Value::String(value.clone()),
             };
             *document = before;
@@ -3694,6 +3708,65 @@ mod tests {
             let err = apply_overrides(&mut panel, &[set(&format!("{path}=1"))]).unwrap_err();
             assert!(err.to_string().contains(expected), "{path}: {err}");
         }
+    }
+
+    /// `--set members.<name>.required_skills=<JSON array>` sets the whole
+    /// list, whether the graph wrote one or not, and the result reads as the
+    /// member field; text that is not a list is refused where a list stands.
+    #[test]
+    fn set_overrides_take_a_members_required_skills_as_a_json_array() {
+        let graph = |written: Option<Value>| {
+            let mut document = serde_json::json!({
+                "version": 13,
+                "name": "g",
+                "members": {"worker": {
+                    "kind": "onejudge",
+                    "base_config": "base.yaml",
+                    "agent": {"oneharness_config": "agent.toml"},
+                    "judge": {"oneharness_config": "judge.toml"},
+                    "mode": "bypass"
+                }}
+            });
+            if let Some(written) = written {
+                document["members"]["worker"]["required_skills"] = written;
+            }
+            document
+        };
+        let set = |raw: &str| parse_set(raw).expect("a parsed override");
+        for written in [None, Some(serde_json::json!(["release"]))] {
+            let mut document = graph(written.clone());
+            apply_overrides(
+                &mut document,
+                &[set(
+                    r#"members.worker.required_skills=["run-e2e","migrate"]"#,
+                )],
+            )
+            .unwrap_or_else(|err| panic!("{written:?}: {err}"));
+            let read = graph_from_value(&document).expect("the document still reads");
+            let Some(crate::config::Member::Onejudge(worker)) = read.members.get("worker") else {
+                panic!("the worker is two-party")
+            };
+            assert_eq!(
+                worker.required_skills,
+                ["run-e2e", "migrate"],
+                "{written:?}"
+            );
+        }
+
+        let mut written = graph(Some(serde_json::json!(["release"])));
+        let err = apply_overrides(
+            &mut written,
+            &[set("members.worker.required_skills=run-e2e")],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("not a list"), "{err}");
+        let mut absent = graph(None);
+        let err = apply_overrides(
+            &mut absent,
+            &[set("members.worker.required_skills=run-e2e")],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("does not parse"), "{err}");
     }
 
     /// `--set` and `--label` say what they expected when they are given

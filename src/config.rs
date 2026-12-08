@@ -290,6 +290,20 @@ pub struct OnejudgeMember {
     /// [`FIRST_IDLE_COMPACT_VERSION`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_compact: Option<onejudge::IdleCompact>,
+    /// The repository skills, by name, this conversation's worker must use.
+    ///
+    /// Per member rather than per persona, because a persona describes a role
+    /// across many jobs and a skill belongs to one job: `--set
+    /// members.<name>.required_skills=<JSON array of strings>` names a run's
+    /// own. [`crate::invoke`] writes a non-empty list over the effective
+    /// onejudge config's top-level `required_skills`, and an empty one writes
+    /// nothing. What onejudge does with a list — delivery into each worker turn,
+    /// the judge's prompt, the completion criterion, the refusal of a skill the
+    /// worktree lacks — is onejudge's. Each name is held to the Agent Skills
+    /// name rule when the graph loads. Requires graph schema version
+    /// [`FIRST_REQUIRED_SKILLS_VERSION`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_skills: Vec<String>,
     /// Whether this member holds the run open. Absent is decided by the schedule.
     ///
     /// Read through [`GraphConfig::is_background`], because what its absence
@@ -846,7 +860,7 @@ pub const MAX_PRE_TURN_COMMANDS: usize = 4;
 pub const FIRST_SCHEMA_VERSION: u32 = 1;
 
 /// The latest graph schema version this crate reads and writes in examples.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// onejudge settings a graph passes through untouched: top-level keys, each
 /// with any value, merged verbatim into what this crate composes.
@@ -1042,6 +1056,12 @@ pub const FIRST_SCHEDULED_NOTE_VERSION: u32 = 11;
 /// document naming none runs exactly as it did, so what the gate buys is that a
 /// document *using* it says which schema it was written against.
 pub const FIRST_IDLE_COMPACT_VERSION: u32 = 12;
+
+/// The first graph schema version in which a two-party member may carry
+/// [`required_skills`](OnejudgeMember::required_skills).
+///
+/// A gate on the *field*, the way [`FIRST_IDLE_COMPACT_VERSION`] is one.
+pub const FIRST_REQUIRED_SKILLS_VERSION: u32 = 13;
 
 /// Whether `name` is one a member may have.
 ///
@@ -1334,6 +1354,7 @@ pub fn validate(graph: &GraphConfig) -> Result<(), crate::error::Error> {
                 }
                 scheduled_notes(name, &member.scheduled_notes, graph.version)?;
                 idle_compact(name, member, graph.version)?;
+                required_skills(name, member, graph.version)?;
             }
             Member::Oneharness(member) => {
                 // A member's own job, gated the way `deps` is: a document that
@@ -1472,6 +1493,38 @@ fn reset_filter(filter: &EventFilter) -> Result<(), String> {
         );
     }
     filter.validate()
+}
+
+/// What a member's [`required_skills`](OnejudgeMember::required_skills) have to
+/// be: declared under a schema that has the field, and each a name the Agent
+/// Skills rule accepts — oneharness's own check, so a name this accepts is one
+/// the lookup at the run's start accepts too.
+///
+/// # Errors
+///
+/// [`crate::error::Error::InvalidConfig`] naming the member, the field and the
+/// refused name.
+fn required_skills(
+    name: &str,
+    member: &OnejudgeMember,
+    schema: u32,
+) -> Result<(), crate::error::Error> {
+    use crate::error::Error;
+    if member.required_skills.is_empty() {
+        return Ok(());
+    }
+    if schema < FIRST_REQUIRED_SKILLS_VERSION {
+        return Err(Error::InvalidConfig(format!(
+            "member {name:?} uses onejudge `required_skills`, which requires graph schema \
+             version {FIRST_REQUIRED_SKILLS_VERSION}"
+        )));
+    }
+    for skill in &member.required_skills {
+        oneharness_core::skills::validate_name(skill).map_err(|err| {
+            Error::InvalidConfig(format!("member {name:?}: `required_skills`: {err}"))
+        })?;
+    }
+    Ok(())
 }
 
 /// What a member's [`idle_compact`](OnejudgeMember::idle_compact) has to be:

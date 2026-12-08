@@ -50,7 +50,7 @@ pub const SHIPPED_PERSONAS: &[(&str, &str)] = &[
 /// merged config on the way out, so a persona naming one would be dropped
 /// without a word — the silent drop this crate refuses everywhere else. They are
 /// named here rather than left to onejudge because onejudge, reading a whole
-/// config, is right to accept all four.
+/// config, is right to accept every one.
 ///
 /// Public because the list is a published fact an author reads elsewhere:
 /// `docs/persona-format.md` names the refused fields, and `tests/persona_format.rs`
@@ -75,6 +75,12 @@ pub const MEMBER_OWNED: &[(&str, &str)] = &[
         "skill",
         "a relative skill path is resolved against the directory of the config naming it, which \
          for a member is its base config — so name it there",
+    ),
+    (
+        "required_skills",
+        "the skills a worker must use belong to one member's job, not to a role — name them in \
+         the member's own `required_skills:` in the graph, or per run with `--set \
+         members.<name>.required_skills=[...]`",
     ),
 ];
 

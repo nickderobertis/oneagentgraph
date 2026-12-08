@@ -17,8 +17,9 @@ use oneagentgraph::config::{
     AgentSide, ConfigRef, GraphConfig, JudgeSide, Member, OneharnessMember, OnejudgeMember,
     PreTurn, Schedule, ScheduledNote, DEFAULT_PRE_TURN_SECONDS, FIRST_BACKGROUND_VERSION,
     FIRST_EVENT_FILTER_VERSION, FIRST_IDLE_COMPACT_VERSION, FIRST_PERSONA_CATALOG_VERSION,
-    FIRST_PRE_TURN_VERSION, FIRST_SCHEDULED_NOTE_VERSION, FIRST_SCHEMA_VERSION,
-    FIRST_START_AFTER_VERSION, MAX_PRE_TURN_COMMANDS, MAX_PRE_TURN_SECONDS, SCHEMA_VERSION,
+    FIRST_PRE_TURN_VERSION, FIRST_REQUIRED_SKILLS_VERSION, FIRST_SCHEDULED_NOTE_VERSION,
+    FIRST_SCHEMA_VERSION, FIRST_START_AFTER_VERSION, MAX_PRE_TURN_COMMANDS, MAX_PRE_TURN_SECONDS,
+    SCHEMA_VERSION,
 };
 use oneagentgraph::error::{
     Error, EXIT_INVALID_CONFIG, EXIT_MEMBER_FAILED, EXIT_NO_CONTROLLABLE_TURN, EXIT_SUCCESS,
@@ -1349,20 +1350,18 @@ fn the_documented_scheduled_notes_and_reset_on_require_schema_eleven() {
     );
 }
 
-/// The documented graph's `idle_compact` is schema 12's — the current one — and
-/// the same document declaring schema 11 is refused by the field's name.
+/// The documented graph's `idle_compact` is schema 12's, and the same document
+/// declaring schema 11 is refused by the field's name.
 #[test]
 fn the_documented_idle_compact_requires_schema_twelve() {
     assert_eq!(FIRST_IDLE_COMPACT_VERSION, 12);
-    assert_eq!(SCHEMA_VERSION, FIRST_IDLE_COMPACT_VERSION);
     let documented = fenced_block("yaml");
-    assert!(documented.starts_with("version: 12\n"), "{documented}");
     let graph: GraphConfig = oneagentgraph::yaml::from_str(&documented).expect("parses");
     let Some(Member::Onejudge(worker)) = graph.members.get("worker") else {
         panic!("the documented worker is two-party")
     };
     assert!(worker.idle_compact.is_some(), "the example sets the field");
-    let older = documented.replace("version: 12\n", "version: 11\n");
+    let older = documented.replace(&format!("version: {SCHEMA_VERSION}\n"), "version: 11\n");
     let graph: GraphConfig = oneagentgraph::yaml::from_str(&older).expect("parses");
     let err = oneagentgraph::config::validate(&graph)
         .unwrap_err()
@@ -1386,6 +1385,78 @@ fn the_documented_idle_compact_requires_schema_twelve() {
             "`{word}` is undocumented"
         );
     }
+}
+
+/// The documented graph's `required_skills` is schema 13's — the current one —
+/// and the contract states the field as this build declares it: its type and
+/// default, its `--set` path, the check its names are held to, the key it
+/// becomes in the effective config, and that a persona cannot set it. The same
+/// document declaring schema 12 is refused by the field's name, and a schema-12
+/// document naming none still loads.
+#[test]
+fn the_documented_required_skills_require_schema_thirteen() {
+    assert_eq!(FIRST_REQUIRED_SKILLS_VERSION, 13);
+    assert_eq!(SCHEMA_VERSION, FIRST_REQUIRED_SKILLS_VERSION);
+    let documented = fenced_block("yaml");
+    assert!(documented.starts_with("version: 13\n"), "{documented}");
+    let graph: GraphConfig = oneagentgraph::yaml::from_str(&documented).expect("parses");
+    let Some(Member::Onejudge(worker)) = graph.members.get("worker") else {
+        panic!("the documented worker is two-party")
+    };
+    assert_eq!(worker.required_skills, ["run-e2e", "migrate"]);
+    for name in &worker.required_skills {
+        oneharness_core::skills::validate_name(name).expect("the example names real skill names");
+    }
+
+    let older = documented.replace("version: 13\n", "version: 12\n");
+    let mut graph: GraphConfig = oneagentgraph::yaml::from_str(&older).expect("parses");
+    let err = oneagentgraph::config::validate(&graph)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("requires graph schema version 13") && err.contains("`required_skills`"),
+        "{err}"
+    );
+    let Some(Member::Onejudge(worker)) = graph.members.get_mut("worker") else {
+        panic!("the documented worker is two-party")
+    };
+    worker.required_skills.clear();
+    assert_eq!(graph.version, 12);
+    oneagentgraph::config::validate(&graph).expect("a schema-12 graph naming none still loads");
+
+    // A name the Agent Skills rule refuses is refused when the graph loads.
+    let misnamed = documented.replace("[run-e2e, migrate]", "[Run_E2E]");
+    let graph: GraphConfig = oneagentgraph::yaml::from_str(&misnamed).expect("parses");
+    let err = oneagentgraph::config::validate(&graph)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("`required_skills`") && err.contains("skill name `Run_E2E` is invalid"),
+        "{err}"
+    );
+
+    assert!(fenced_block("rust required-skills")
+        .contains("pub required_skills: Vec<String>   // on OnejudgeMember; default empty"));
+    let bullet = CONTRACT
+        .lines()
+        .find(|line| line.starts_with("- From `version: 13`"))
+        .expect("the contract declares version 13");
+    for stated in [
+        "`required_skills`",
+        "`--set members.<name>.required_skills=<JSON array of strings>`",
+        "`run::Request::overrides`",
+        "`oneharness_core::skills::validate_name`",
+        "A persona cannot set it",
+        "`run --judge-only`",
+    ] {
+        assert!(bullet.contains(stated), "{stated} is undocumented");
+    }
+    assert!(
+        oneagentgraph::persona::MEMBER_OWNED
+            .iter()
+            .any(|(key, _)| *key == "required_skills"),
+        "the contract says a persona cannot set it, and this build lets one"
+    );
 }
 
 /// The documented `conversation-compacted` payload is the one this build
@@ -2623,6 +2694,7 @@ fn the_documented_graph_round_trips_through_the_config_schema() {
                 agent_above_tokens: std::num::NonZeroU64::new(200_000),
                 supervisor_above_tokens: std::num::NonZeroU64::new(400_000),
             }),
+            required_skills: vec!["run-e2e".to_string(), "migrate".to_string()],
             background: Some(false),
             deps: Vec::new(),
         }
@@ -3145,6 +3217,7 @@ fn drop_what_postdates_the_schedule(graph: &mut GraphConfig) {
                 member.schedule = None;
                 member.scheduled_notes.clear();
                 member.idle_compact = None;
+                member.required_skills.clear();
             }
         }
     }
@@ -3675,6 +3748,11 @@ fn the_two_member_kinds_accept_the_same_settings_up_to_the_named_exceptions() {
         (
             "idle_compact",
             "it compacts the sides of a conversation, which a single-sided member does not have",
+        ),
+        (
+            "required_skills",
+            "onejudge delivers each skill to a conversation's worker and holds it to them in its \
+             judge's prompt, and a single-sided member has no judge",
         ),
     ]);
 

@@ -205,6 +205,27 @@ fn the_document_names_exactly_the_fields_the_crate_refuses() {
     );
 }
 
+/// A persona naming `required_skills` is refused by the key's name, saying
+/// where the list belongs instead: the skills a worker must use are one
+/// member's, set in the graph or per run, and never a role's.
+#[test]
+fn a_persona_naming_required_skills_is_refused() {
+    let refusal = Persona::parse(
+        "system_prompt: You lead.\nrequired_skills: [run-e2e]\n",
+        "lead.yaml",
+    )
+    .expect_err("a persona cannot name the skills a member's worker must use")
+    .to_string();
+    assert!(
+        refusal.contains("`required_skills` is not a persona key")
+            && refusal.contains("the member's own `required_skills:`")
+            && refusal.contains("--set members.<name>.required_skills="),
+        "{refusal}"
+    );
+    // The same fragment without the key loads, so the key is what was refused.
+    Persona::parse("system_prompt: You lead.\n", "lead.yaml").expect("a persona without it loads");
+}
+
 /// Every role this crate ships merges to exactly the config it merged to before
 /// the format changed.
 ///

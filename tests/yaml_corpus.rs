@@ -14,7 +14,8 @@
 //! * the effective `onejudge.yaml` each real two-party member writes — every one
 //!   in the host's graphs, and the node-scope worker under each host persona —
 //!   reads back through the linked onejudge to the `Config` the text written
-//!   before the move reads to.
+//!   before the move reads to, and — none of them naming a required skill —
+//!   carries no `required_skills` key.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
@@ -278,6 +279,14 @@ fn every_real_two_party_members_config_reads_back_to_what_it_did_before() {
         assert!(
             !before.contains(SCRATCH) && !before.contains(HOST),
             "{}: a recorded path this test does not place",
+            case.file
+        );
+        // None of these members names a required skill, so none composes the
+        // key: the config each writes is the one it wrote before the field
+        // existed, which the reading below holds to the recorded text.
+        assert!(
+            !written.contains("required_skills"),
+            "{}: a member naming no skills composed a `required_skills` key",
             case.file
         );
         assert_eq!(

@@ -102,6 +102,20 @@ mod panel;
 // llmlint: ignore-end[e2e_not_mocked]
 mod preturn;
 mod remote;
+// llmlint: ignore-block[e2e_not_mocked] the same declaration `mod note;` above
+// carries, for the same reason: the journeys are in
+// tests/e2e/required_skills.rs, which declares it itself on the terms every
+// journey file shares — the paid harness process is the one double this suite
+// sanctions, replaced at oneharness's own `ONEHARNESS_BIN_<ID>` seam, and
+// everything else in those journeys is real. This line only names the module.
+//
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] on the terms
+// the declaration above `background` states: this crate has exactly one e2e
+// target, and these journeys cost what the `two_party` journeys beside them
+// cost — at most one short run of the same doubled harness each, in parallel.
+mod required_skills;
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
+// llmlint: ignore-end[e2e_not_mocked]
 mod scheduler;
 // llmlint: ignore-block[e2e_not_mocked] the same declaration `mod note;` above
 // carries, for the same reason: the journeys are in
