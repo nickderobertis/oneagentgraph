@@ -1308,12 +1308,14 @@ type Answer = Result<RunSummary, Box<RunFailure>>;
 /// it re-judged, or the settled reason a loop that ended without a completion
 /// decision records.
 ///
-/// A **sealed** conversation's refusal is its classification alone — failed,
-/// completed, or ended without completing — because it is written to the
-/// member's note spool under the run's state directory and answered to a
-/// caller outside the domain: the supervisor's words, a criterion, and
-/// onejudge's own failure prose are the domain's, kept in its store with the
-/// member's report and death.
+/// A **sealed** conversation's refusal is its classification alone, because
+/// it is written to the member's note spool under the run's state directory and
+/// answered to a caller outside the domain: a failure is "its conversation
+/// failed" without onejudge's own words, and a `done_when` decision is not
+/// quoted, since its criterion is withheld everywhere a sealed member
+/// publishes. Both are the domain's, kept in its store with the member's death
+/// and report. A sealed report's `settled_reason` is already one of onejudge's
+/// fixed classifications, so it is answered as it is.
 fn terminal_refusal(answer: &Answer, sealed: bool) -> crate::note::Undelivered {
     let Ok(summary) = answer else {
         let Err(failure) = answer else {
@@ -1342,7 +1344,7 @@ fn terminal_refusal(answer: &Answer, sealed: bool) -> crate::note::Undelivered {
                 }
             )
         })
-        .or_else(|| summary.report.settled_reason.clone().filter(|_| !sealed))
+        .or_else(|| summary.report.settled_reason.clone())
         .unwrap_or_else(|| {
             if summary.completed {
                 "its conversation completed".to_string()

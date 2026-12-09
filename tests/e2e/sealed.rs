@@ -1239,6 +1239,30 @@ fn serde_yaml_ng_or_json(text: &str) -> Value {
     oneagentgraph::yaml::from_str(text).expect("the effective config is YAML")
 }
 
+/// A graph run inside its domain names its directory on `graph-started` only
+/// when that directory is shown to be outside every sealed member's live area:
+/// one inside the area is the domain's path, and so is one that cannot be
+/// resolved at all, which is not shown to be outside it. Neither is printed,
+/// while a directory outside the area — where no sealed member can work — is
+/// named as it always was.
+#[test]
+fn a_graph_inside_its_domain_prints_no_directory_it_cannot_show_is_outside_its_area() {
+    let sandbox = Sandbox::inside();
+    sealed_single(&sandbox);
+    let started_dir = |dir: &str| {
+        let run = sandbox.run(&["run", "./graph.yaml", "--task", "do it", "--dir", dir]);
+        for surface in [&run.stdout, &run.stderr] {
+            assert!(!surface.contains(CANARY), "{surface}");
+        }
+        run.of_kind("graph-started")[0]["payload"]["dir"].clone()
+    };
+    assert_eq!(started_dir(&sandbox.dir()), "");
+    let unresolved = format!("{}/not-created", sandbox.dir());
+    assert_eq!(started_dir(&unresolved), "");
+    let outside = sandbox.workspace.dir().display().to_string();
+    assert_eq!(started_dir(&outside), outside.as_str());
+}
+
 /// A graph of one sealed single-sided member, `solo`.
 fn sealed_single(sandbox: &Sandbox) {
     sandbox.profile("solo.toml", None, "stall", &[("cleared", &[])]);
@@ -1948,6 +1972,28 @@ fn a_sealed_conversation_that_never_completes_settles_incomplete() {
     assert_eq!(settled[0]["payload"]["completed"], false);
     assert_eq!(settled[0]["payload"]["domain"], DOMAIN);
     assert_eq!(sandbox.workspace.record()["members"]["two"], "incomplete");
+    // The refusal its note spool closed with — what a note still in flight is
+    // answered — is the classification alone, never the reason the engine
+    // settled on, because the spool is under the run's state directory.
+    let run_dir = std::fs::read_dir(sandbox.workspace.state())
+        .expect("state")
+        .flatten()
+        .next()
+        .expect("the run's state")
+        .path();
+    let closed: Value = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join("members/two/notes/closed.json"))
+            .expect("the spool closed"),
+    )
+    .expect("the close is JSON");
+    let reason: Value = serde_json::from_str(closed["reason"].as_str().expect("a reason"))
+        .expect("the reason is JSON");
+    assert_eq!(
+        reason,
+        serde_json::json!({
+            "member_settled": {"outcome": "its conversation ended without completing"},
+        })
+    );
 }
 
 /// A profile served over https seals its member exactly as one on disk does:
