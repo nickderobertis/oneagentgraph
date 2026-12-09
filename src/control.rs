@@ -872,6 +872,14 @@ impl Desk {
         seal: std::sync::Arc<crate::sealed::Seal>,
         bin: String,
     ) -> Option<Self> {
+        // llmlint: ignore-block[changed_behavior_has_e2e] each `?` below is the
+        // host refusing this run a directory, a file or a thread inside the
+        // state directory it created moments ago — nothing a graph, a task or
+        // a caller of `interrupt` asks for, and no seam this crate sanctions
+        // fakes it. What they decide is the safe direction: no desk opens, no
+        // marker is written, and an `interrupt` of the member is answered at
+        // once as a member with no turn — the path
+        // `tests/e2e/sealed.rs`'s between-firings journey drives.
         let desk = scratch.join(DESK_DIR);
         std::fs::create_dir_all(&desk).ok()?;
         let open = desk.join(DESK_OPEN);
@@ -889,6 +897,7 @@ impl Desk {
                 })
                 .ok()
         };
+        // llmlint: ignore-end[changed_behavior_has_e2e]
         Some(Self {
             closed,
             thread,

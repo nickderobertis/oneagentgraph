@@ -263,7 +263,19 @@ pub(crate) fn run(seal: &Seal, spec: &Spec, emitter: &Emitter) -> Outcome {
             );
         }
     }
-    outcome.unwrap_or_else(|| {
+    // What the process said is believed only when how it ended agrees: a member
+    // that settled exits zero, and any other outcome exits with the code a
+    // failed member's process does. A line saying one thing from a process
+    // that ended another way is answered for by the exit.
+    let agreed = outcome.filter(|outcome| {
+        let code = status.and_then(|status| status.code());
+        if outcome.is_success() {
+            code == Some(crate::error::EXIT_SUCCESS)
+        } else {
+            code == Some(crate::error::EXIT_MEMBER_FAILED)
+        }
+    });
+    agreed.unwrap_or_else(|| {
         let died = ended(status);
         if let Outcome::Died(death) = &died {
             emitter.emit(

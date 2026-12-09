@@ -457,6 +457,16 @@ impl Seal {
     /// Keep `document` in the domain store and answer the reference naming it,
     /// or `None` when the store refused — a classification the caller reports
     /// as an absent reference, never as the store's own words.
+    // llmlint: ignore-block[changed_behavior_has_e2e] the `None` this answers is
+    // the domain's store refusing a write *after* the member started — and a
+    // member starts only once `enter` has opened that same store, so what is
+    // left is a key or a root removed from under a live run, which a journey
+    // would have to do to a run in flight. It is answered as an absent
+    // reference on purpose: losing the stored copy of a death or a report is
+    // not a reason to report the member as anything other than what it was,
+    // and the words stay unpublished either way. A store that cannot be opened
+    // *before* a member starts is `tests/e2e/sealed.rs`'s journey of a domain
+    // whose key is gone.
     pub fn keep(&self, what: &str, document: &Value) -> Option<SealedRef> {
         let mut bytes = serde_json::to_vec(&serde_json::json!({
             "type": format!("agentgraph-{what}"),
@@ -469,18 +479,7 @@ impl Seal {
             .and_then(|store| store.put(STORE_KIND, &unique_id(what), &bytes))
             .ok()
     }
-
-    /// Read back what [`keep`](Self::keep) stored under `reference`.
-    pub fn read(&self, reference: &SealedRef) -> Option<Value> {
-        let bytes = self
-            .domain
-            .store()
-            .and_then(|store| store.get(reference, READER))
-            .ok()?;
-        serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .map(|mut stored| stored["document"].take())
-    }
+    // llmlint: ignore-end[changed_behavior_has_e2e]
 
     /// Read back the text [`keep_outside`] stored under `reference`.
     pub(crate) fn read_text(&self, reference: &SealedRef) -> Option<String> {
@@ -826,10 +825,10 @@ fn outward_verdict(verdict: &Value) -> Value {
     }
     inner.insert("reason".into(), Value::String(String::new()));
     if let Some(Value::Object(usage)) = judged.and_then(|judged| judged.get("usage")) {
-        let figures: Map<String, Value> = usage
+        let figures: Map<String, Value> = USAGE_FIGURES
             .iter()
+            .filter_map(|name| Some(((*name).to_string(), usage.get(*name)?.clone())))
             .filter(|(_, figure)| figure.is_number())
-            .map(|(name, figure)| (name.clone(), figure.clone()))
             .collect();
         inner.insert("usage".into(), Value::Object(figures));
     }
@@ -845,11 +844,13 @@ fn outward_verdict(verdict: &Value) -> Value {
                     kind.as_object()
                         .into_iter()
                         .flatten()
-                        .filter(|(_, part)| {
-                            part.is_number()
-                                || part
-                                    .as_array()
-                                    .is_some_and(|scale| scale.iter().all(Value::is_number))
+                        .filter(|(name, part)| {
+                            // A part named by a token, holding numbers.
+                            token(name) == **name
+                                && (part.is_number()
+                                    || part
+                                        .as_array()
+                                        .is_some_and(|scale| scale.iter().all(Value::is_number)))
                         })
                         .map(|(name, part)| (name.clone(), part.clone()))
                         .collect(),
@@ -887,9 +888,22 @@ fn is_word(text: &str) -> bool {
 /// timestamp this crate publishes, and far short of a sentence run together.
 const MAX_WORD: usize = 256;
 
-/// The two kept fields that are mappings, and so are read one level down:
-/// a turn's `usage` and a restart's `cause`.
-const MAPPINGS: [&str; 2] = ["usage", "cause"];
+/// The two kept fields that are mappings, and so are read one level down — by
+/// the keys each is declared with, and no other: a turn's `usage` and a
+/// restart's `cause`.
+const MAPPINGS: [(&str, &[&str]); 2] = [
+    ("usage", USAGE_FIGURES),
+    ("cause", &["source", "kind", "seq", "stream"]),
+];
+
+/// The figures a `usage` carries.
+const USAGE_FIGURES: &[&str] = &[
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "cost_usd",
+];
 
 /// `value` when it is something a classification can be — a boolean, a
 /// number, or a string shaped like a word — and nothing when it is not. What a
@@ -909,14 +923,18 @@ fn only(payload: &Map<String, Value>, kept: &[&str]) -> Map<String, Value> {
     kept.iter()
         .filter_map(|key| {
             let value = payload.get(*key)?;
-            let value = match value {
-                Value::Object(fields) if MAPPINGS.contains(key) => Value::Object(
-                    fields
+            let declared = MAPPINGS
+                .iter()
+                .find(|(mapping, _)| mapping == key)
+                .map(|(_, declared)| *declared);
+            let value = match (value, declared) {
+                (Value::Object(fields), Some(declared)) => Value::Object(
+                    declared
                         .iter()
-                        .filter_map(|(name, field)| Some((name.clone(), held(field)?)))
+                        .filter_map(|name| Some(((*name).to_string(), held(fields.get(*name)?)?)))
                         .collect(),
                 ),
-                scalar => held(scalar)?,
+                (scalar, _) => held(scalar)?,
             };
             Some(((*key).to_string(), value))
         })

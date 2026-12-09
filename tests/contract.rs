@@ -4273,8 +4273,7 @@ fn the_documented_sealed_members_are_what_this_build_declares() {
     }
     let _: fn(&GraphConfig, &str) -> Result<Option<String>, oneagentgraph::error::Error> =
         member_domain;
-    // The field's own answer needs no file: a member naming a domain whose
-    // config cannot be read is still asked about a member this graph has.
+    // A member this graph does not have has no domain to answer.
     assert!(member_domain(&graph, "nobody").is_err());
     for (outcome, word) in [
         (InterruptOutcome::Delivered, "delivered"),

@@ -1623,8 +1623,9 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
     );
     assert!(sandbox.stored().contains("cannot start the hosted member"));
 
-    // A process that prints, and exits without an outcome: the member died as
-    // its process's exit, and what it printed went to the store.
+    // A process that prints, and exits as a failure having said it settled: the
+    // member died as its process's exit, whatever the process claimed, and what
+    // it printed went to the store.
     // It also prints three envelopes: the graph's own settle, which is never a
     // member's to say; another member's message; and a message of its own
     // carrying words. Only the last is published, and as its outward shape.
@@ -1643,12 +1644,15 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
         "rogue-host.sh",
         &format!(
             "printf '%s\\n' {:?}\nprintf '%s\\n' {:?} >&2\n\
-             printf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nexit 7\n",
+             printf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\n\
+             printf '%s\\n' '{}'\nexit 7\n",
             canary("host-stdout"),
             canary("host-stderr"),
             envelope("graph-settled", "solo", "{\"exit_code\":0,\"members\":{}}"),
             envelope("turn-message", "another", &said),
             envelope("turn-message", "solo", &said),
+            // And it claims to have settled, on its way out with a failure.
+            "{\"oneagentgraph-member-outcome\":{\"outcome\":\"settled\"}}",
         ),
     );
     let ended = hosted_by(&rogue.display().to_string());
