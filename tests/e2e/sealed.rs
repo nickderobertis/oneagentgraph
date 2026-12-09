@@ -1673,9 +1673,10 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
     // A process that prints, and exits as a failure having said it settled: the
     // member died as its process's exit, whatever the process claimed, and what
     // it printed went to the store.
-    // It also prints three envelopes: the graph's own settle, which is never a
-    // member's to say; another member's message; and a message of its own
-    // carrying words. Only the last is published, and as its outward shape.
+    // It also prints four envelopes: the graph's own settle, which is never a
+    // member's to say; another member's message; a message of its own whose
+    // payload is not a message's; and a message of its own carrying words.
+    // Only the last is published, and as its outward shape.
     let envelope = |kind: &str, member: &str, payload: &str| {
         format!(
             "{{\"v\":1,\"ts\":\"2026-12-08T00:00:00.000Z\",\"stream\":\"rogue\",\"seq\":1,\
@@ -1692,11 +1693,19 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
         &format!(
             "printf '%s\\n' {:?}\nprintf '%s\\n' {:?} >&2\n\
              printf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\n\
-             printf '%s\\n' '{}'\nexit 7\n",
+             printf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nexit 7\n",
             canary("host-stdout"),
             canary("host-stderr"),
             envelope("graph-settled", "solo", "{\"exit_code\":0,\"members\":{}}"),
             envelope("turn-message", "another", &said),
+            envelope(
+                "turn-message",
+                "solo",
+                &format!(
+                    "{{\"turn\":\"first\",\"role\":\"assistant\",\"text\":\"{}\"}}",
+                    canary("host-misshapen")
+                ),
+            ),
             envelope("turn-message", "solo", &said),
             // And it claims to have settled, on its way out with a failure.
             "{\"oneagentgraph-member-outcome\":{\"outcome\":\"settled\"}}",
@@ -1729,6 +1738,25 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
             "chars": canary("host-envelope").chars().count(), "domain": DOMAIN,
         })
     );
+    // A process that says it died by a rule this build does not know, and exits
+    // as a failed member does: the line is no outcome, so the member died as its
+    // process's exit rather than as the rule it named.
+    let unknown = sandbox.script(
+        "unknown-rule-host.sh",
+        "printf '%s\\n' '{\"oneagentgraph-member-outcome\":{\"outcome\":\"died\",\
+         \"died\":{\"rule\":\"no-such-rule\",\"cause\":\"exited\",\"detail\":\"\"}}}'\nexit 1\n",
+    );
+    let unruled = hosted_by(&unknown.display().to_string());
+    unruled.expect_code(1);
+    let died = of(&unruled, "solo", "member-died");
+    assert_eq!(died.len(), 1, "{:?}", unruled.kinds());
+    assert_eq!(
+        died[0]["payload"],
+        serde_json::json!({
+            "rule": "signalled", "cause": "exited", "exit_code": 1, "disposition": "exited",
+            "detail": "", "domain": DOMAIN,
+        })
+    );
     // A process a signal ends: the death names the signal's disposition.
     let killed = sandbox.script("killed-host.sh", "kill -9 $$\n");
     let signalled = hosted_by(&killed.display().to_string());
@@ -1741,7 +1769,7 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
             "detail": "", "domain": DOMAIN,
         })
     );
-    for run in [&unstarted, &ended, &signalled] {
+    for run in [&unstarted, &ended, &unruled, &signalled] {
         for surface in [&run.stdout, &run.stderr] {
             assert!(!surface.contains(CANARY), "{surface}");
         }
@@ -2270,5 +2298,47 @@ fn an_interrupt_that_cannot_store_its_redirection_fails_and_writes_it_nowhere() 
     assert_eq!(output.status.code(), Some(0));
     // Never delivered, and never stored: the turn ran on as it was.
     assert!(!sandbox.stored().contains(&redirect));
+    assert!(!sandbox.state_text().contains(CANARY));
+}
+
+/// A request filed at a sealed member's interrupts that does not read as one —
+/// words rather than a request, or a request of a shape this build does not
+/// write — is answered `invalid` by the run that holds the member, delivers
+/// nothing, and leaves the turn to finish as it was going to.
+#[test]
+fn a_request_the_run_cannot_read_is_answered_invalid_and_delivers_nothing() {
+    let sandbox = Sandbox::new();
+    let (child, run_id, release) = held_single(&sandbox, &[]);
+    let desk = sandbox
+        .workspace
+        .state()
+        .join(&run_id)
+        .join("members/solo/interrupts");
+    let filed = [
+        ("words", canary("unread-request")),
+        ("future", "{\"schema_version\":99}".to_string()),
+    ];
+    for (id, body) in &filed {
+        std::fs::write(desk.join(format!("{id}.request.json")), body).expect("file a request");
+    }
+    for (id, _) in &filed {
+        let answer = desk.join(format!("{id}.response.json"));
+        until("the run to answer a filed request", || answer.exists());
+        let said: Value =
+            serde_json::from_str(&std::fs::read_to_string(&answer).expect("the run's answer"))
+                .expect("an answer that reads as JSON");
+        assert_eq!(
+            said,
+            serde_json::json!({"schema_version": 1, "outcome": "invalid"}),
+            "{id}"
+        );
+        assert!(!desk.join(format!("{id}.request.json")).exists(), "{id}");
+    }
+    std::fs::write(&release, "go").expect("release");
+    let output = child.wait_with_output().expect("the run finishes");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(journal(&sandbox)
+        .iter()
+        .all(|event| event["kind"] != "turn-interrupted"));
     assert!(!sandbox.state_text().contains(CANARY));
 }
