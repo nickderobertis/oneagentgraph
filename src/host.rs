@@ -150,9 +150,8 @@ enum Said {
     Settled,
     Incomplete,
     Died {
-        /// The liveness rule that fired.
-        rule: Rule,
-        /// The death's payload, already its outward shape.
+        /// The death's payload, already its outward shape. The rule that fired
+        /// is the one it names: said once, so it cannot be said two ways.
         died: MemberDied,
     },
     Unstartable,
@@ -172,8 +171,8 @@ fn outcome_of(line: &str) -> Option<Outcome> {
     Some(match said {
         Said::Settled => Outcome::Settled,
         Said::Incomplete => Outcome::Incomplete,
-        Said::Died { rule, died } => Outcome::Died(Death {
-            rule,
+        Said::Died { died } => Outcome::Died(Death {
+            rule: Rule::named(&died.rule)?,
             payload: died,
         }),
         Said::Unstartable => Outcome::Unstartable(crate::sealed::UNSTARTABLE.to_string()),
@@ -186,7 +185,6 @@ fn outcome_line(outcome: &Outcome) -> String {
         Outcome::Settled => Said::Settled,
         Outcome::Incomplete => Said::Incomplete,
         Outcome::Died(death) => Said::Died {
-            rule: death.rule,
             died: death.payload.clone(),
         },
         Outcome::Unstartable(_) => Said::Unstartable,
@@ -363,7 +361,7 @@ mod tests {
         for line in [
             r#"{"kind": "turn-started"}"#,
             r#"{"oneagentgraph-member-outcome": {"outcome": "triumphant"}}"#,
-            r#"{"oneagentgraph-member-outcome": {"outcome": "died", "rule": "no-such-rule", "died": {"rule": "x", "cause": "other", "detail": ""}}}"#,
+            r#"{"oneagentgraph-member-outcome": {"outcome": "died", "died": {"rule": "no-such-rule", "cause": "other", "detail": ""}}}"#,
             "not json",
         ] {
             assert_eq!(outcome_of(line), None, "{line}");

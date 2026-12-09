@@ -365,10 +365,62 @@ fn canary(site: &str) -> String {
 /// takes before it reads on.
 static READ_AHEAD: OnceLock<String> = OnceLock::new();
 
+/// The account a launch was told it is, for a sealed turn's billing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Account {
+    /// An API key: what an `api-key` domain admits.
+    ApiKey,
+    /// A subscription login: what an `api-key` domain refuses.
+    Subscription,
+}
+
+impl Account {
+    /// What `FAKE_HARNESS_ACCOUNT` names: nothing when it is unset, and a
+    /// refusal for a value that is neither account — a journey that misspelled
+    /// one must not be handed a handshake it did not ask for.
+    fn from_env() -> Result<Option<Self>, String> {
+        match std::env::var("FAKE_HARNESS_ACCOUNT") {
+            Err(_) => Ok(None),
+            Ok(named) => match named.as_str() {
+                "api-key" => Ok(Some(Self::ApiKey)),
+                "subscription" => Ok(Some(Self::Subscription)),
+                other => Err(format!(
+                    "FAKE_HARNESS_ACCOUNT must be api-key or subscription, got {other:?}"
+                )),
+            },
+        }
+    }
+
+    /// Where Claude Code says this account's key came from.
+    fn key_source(self) -> &'static str {
+        match self {
+            Self::ApiKey => "ANTHROPIC_API_KEY",
+            Self::Subscription => "none",
+        }
+    }
+
+    /// The account as Claude Code's `initialize` response names it.
+    fn described(self) -> Value {
+        match self {
+            Self::ApiKey => json!({
+                "apiKeySource": self.key_source(), "apiProvider": "firstParty",
+                "tokenSource": "none",
+            }),
+            Self::Subscription => json!({
+                "apiKeySource": self.key_source(), "apiProvider": "firstParty",
+                "tokenSource": "claude.ai",
+            }),
+        }
+    }
+}
+
+/// The account this launch was told it is, read once in `main`.
+static ACCOUNT: OnceLock<Option<Account>> = OnceLock::new();
+
 /// Answer the billing handshake a sealed turn opens with, when this launch was
 /// told which account it is — see the module docs.
-fn answer_billing_handshake(argv: &[String]) {
-    let Ok(account) = std::env::var("FAKE_HARNESS_ACCOUNT") else {
+fn answer_billing_handshake(argv: &[String], account: Option<Account>) {
+    let Some(account) = account else {
         return;
     };
     if !controlled(argv) {
@@ -383,18 +435,12 @@ fn answer_billing_handshake(argv: &[String]) {
         let _ = READ_AHEAD.set(first);
         return;
     }
-    let account = if account == "subscription" {
-        json!({"apiKeySource": "none", "apiProvider": "firstParty", "tokenSource": "claude.ai"})
-    } else {
-        json!({"apiKeySource": "ANTHROPIC_API_KEY", "apiProvider": "firstParty",
-               "tokenSource": "none"})
-    };
     emit(&json!({
         "type": "control_response",
         "response": {
             "request_id": request["request_id"],
             "subtype": "success",
-            "response": {"account": account},
+            "response": {"account": account.described()},
         },
     }));
 }
@@ -415,7 +461,15 @@ fn main() -> std::process::ExitCode {
     if argv.iter().any(|arg| arg == "--fork-session") {
         return compact(&argv);
     }
-    answer_billing_handshake(&argv);
+    let account = match Account::from_env() {
+        Ok(account) => account,
+        Err(why) => {
+            eprintln!("fake-harness: {why}");
+            return exit(2);
+        }
+    };
+    let _ = ACCOUNT.set(account);
+    answer_billing_handshake(&argv, account);
     let said = canary("stderr");
     if !said.is_empty() {
         eprintln!("fake-harness:{said}");
@@ -1082,10 +1136,8 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
         // The account the turn runs under, as Claude Code's own init event
         // names it: a sealed turn is held to it for the whole of the turn, not
         // only at the handshake.
-        match std::env::var("FAKE_HARNESS_ACCOUNT").as_deref() {
-            Ok("subscription") => init["apiKeySource"] = json!("none"),
-            Ok(_) => init["apiKeySource"] = json!("ANTHROPIC_API_KEY"),
-            Err(_) => {}
+        if let Some(account) = ACCOUNT.get().copied().flatten() {
+            init["apiKeySource"] = json!(account.key_source());
         }
         emit(&init);
     }
