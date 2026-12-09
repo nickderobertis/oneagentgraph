@@ -877,8 +877,8 @@ impl Desk {
         // state directory it created moments ago — nothing a graph, a task or
         // a caller of `interrupt` asks for, and no seam this crate sanctions
         // fakes it. What they decide is the safe direction: no desk opens, no
-        // marker is written, and an `interrupt` of the member is answered at
-        // once as a member with no turn — the path
+        // marker is left behind, and an `interrupt` of the member is answered
+        // at once as a member with no turn — the path
         // `tests/e2e/sealed.rs`'s between-firings journey drives.
         let desk = scratch.join(DESK_DIR);
         std::fs::create_dir_all(&desk).ok()?;
@@ -895,12 +895,15 @@ impl Desk {
                         std::thread::sleep(DESK_TICK);
                     }
                 })
-                .ok()
+        };
+        let Ok(thread) = thread else {
+            let _ = std::fs::remove_file(&open);
+            return None;
         };
         // llmlint: ignore-end[changed_behavior_has_e2e]
         Some(Self {
             closed,
-            thread,
+            thread: Some(thread),
             open,
         })
     }
