@@ -2354,7 +2354,7 @@ mod tests {
             block["judges"][1],
             serde_json::json!({
                 "kind": "command",
-                "command": [dir.path().join("checks/scan").display().to_string(), "--strict"],
+                "command": [dir.path().join("checks").join("scan").display().to_string(), "--strict"],
                 "label": "scan",
             })
         );
