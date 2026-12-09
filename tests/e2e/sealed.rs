@@ -448,6 +448,10 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
     let dir = sandbox.workspace.dir().display().to_string();
     let mut env = sandbox.env();
     env.push(("ONEAGENTGRAPH_ONEHARNESS_BIN", marked.display().to_string()));
+    // A heartbeat is published a quarter of the way to its own deadline, so a
+    // shorter deadline is what lets this journey see one soon after the failed
+    // view rather than fifteen seconds later.
+    env.push(("ONEAGENTGRAPH_HEARTBEAT_TIMEOUT", "12".to_string()));
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let child = sandbox
         .workspace
@@ -1188,6 +1192,10 @@ fn a_graph_that_inherits_its_live_area_runs_every_member_sealed_in_it() {
         "    agent:\n      oneharness_config: ./open.toml\n",
         "    judge:\n      oneharness_config: ./open.toml\n",
         "    mode: bypass\n",
+        // One after the other: the two share the one area this process
+        // inherited, and what is under test is where each runs, not what two
+        // sealed runs do to one area at the same instant.
+        "    deps: [solo]\n",
         "  solo:\n    kind: oneharness\n    oneharness_config: ./open.toml\n",
     ));
     // The opener: this journey, opening the area the way a host does and
@@ -1228,6 +1236,9 @@ fn a_graph_that_inherits_its_live_area_runs_every_member_sealed_in_it() {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     };
+    if run.code != 0 {
+        eprintln!("--- store ---\n{}", sandbox.stored());
+    }
     run.expect_code(0);
     // No member named a domain, and every one ran sealed in the inherited one.
     for member in ["two", "solo"] {
