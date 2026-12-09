@@ -6,7 +6,7 @@
 //! that, and onejudge owns what a sealed *conversation* does. What lives here is
 //! this crate's three parts of it:
 //!
-//! * **which domain a member is sealed in** ([`member_domain`], the one answer
+//! * **which domain a member is sealed in** ([`crate::config::member_domain`], the one answer
 //!   `validate`, `run` and an embedding host all read), and the refusals that
 //!   keep one member in one domain;
 //! * **where a sealed member runs** ([`Seal`]): the live area this process
@@ -240,7 +240,7 @@ pub(crate) fn member_domain(
     resolve(graph, member, graph_dir, &mut Resolver::new()).map(|resolved| resolved.domain)
 }
 
-/// Every member's domain, each held to the rules [`resolve`] refuses by — the
+/// Every member's domain, each held to the rules a member is refused by — the
 /// half of validation that needs the graph document's directory, run by
 /// `validate` and by `run` before anything is created or started.
 ///
