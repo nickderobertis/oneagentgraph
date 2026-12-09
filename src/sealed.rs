@@ -233,14 +233,43 @@ pub fn validate(
     graph_dir: Option<&Path>,
 ) -> Result<std::collections::BTreeMap<String, Option<String>>, Error> {
     let mut resolver = Resolver::new();
-    graph
+    let domains: std::collections::BTreeMap<String, Option<String>> = graph
         .members
         .keys()
         .map(|name| {
             resolve(graph, name, graph_dir, &mut resolver)
                 .map(|resolved| (name.clone(), resolved.domain))
         })
-        .collect()
+        .collect::<Result<_, Error>>()?;
+    // Sealed members of one domain run one at a time — see `turns` — and a
+    // paced conversation holds its domain's turn for its whole life, which for
+    // a background one ends only when the foreground work has: a foreground
+    // sealed sibling waiting on that turn would wait forever. Refused, naming
+    // both, rather than started and hung.
+    for (name, member) in &graph.members {
+        let Some(domain) = domains.get(name).and_then(Option::as_ref) else {
+            continue;
+        };
+        let paced_in_the_background = matches!(member, Member::Onejudge(_))
+            && member.schedule().is_some()
+            && graph.is_background(name);
+        if !paced_in_the_background {
+            continue;
+        }
+        if let Some((sibling, _)) = domains.iter().find(|(other, sealed)| {
+            *other != name && sealed.as_ref() == Some(domain) && !graph.is_background(other)
+        }) {
+            return Err(Error::InvalidConfig(format!(
+                "member {name:?} is a background paced conversation sealed in domain \
+                 {domain:?}, and foreground member {sibling:?} is sealed there too: sealed \
+                 members of one domain run one at a time, and a background paced conversation \
+                 holds its domain's turn until the foreground work is done, so {sibling:?} \
+                 could never start — seal them in different domains, declare {name:?} \
+                 `background: false`, or drop its `schedule`"
+            )));
+        }
+    }
+    Ok(domains)
 }
 
 /// A classification of why a domain could not be used — oneharness's own, which
@@ -527,6 +556,36 @@ pub(crate) fn keep_outside(domain: &str, what: &str, text: &str) -> Option<Seale
         .store()
         .and_then(|store| store.put(STORE_KIND, &unique_id(what), text.as_bytes()))
         .ok()
+}
+
+/// The turn of each domain: sealed members of one domain run **one at a time**.
+///
+/// **Temporary, by design, and for a stated reason**: it goes in the bump that
+/// adopts the oneharness-core release whose `directory` tolerates a concurrent
+/// first creation. oneharness creates the directories a
+/// sealed run needs — under the domain's root, and inside a live area — the
+/// first time a run reaches them, and two runs reaching one that does not exist
+/// yet at the same instant leave one of them refused (`io::confidentiality`'s
+/// `directory`, oneharness-core 0.38: the loser of the `create_dir` is answered
+/// `DomainError::Io`, and its run ends "sealed domain operation failed"). That
+/// was observed as one of two sealed members of a graph dying about once in
+/// tens of runs. Whichever member holds its domain's turn runs alone in it, so
+/// no two of this graph's sealed runs ever meet there; an unsealed member takes
+/// no turn and waits for nothing.
+fn turns() -> &'static Mutex<HashMap<String, Arc<Mutex<()>>>> {
+    static TURNS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    TURNS.get_or_init(Mutex::default)
+}
+
+/// The turn of `domain`, to be held for the whole of one member's run.
+pub(crate) fn turn_of(domain: &str) -> Arc<Mutex<()>> {
+    Arc::clone(
+        turns()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(domain.to_string())
+            .or_default(),
+    )
 }
 
 /// What a sealed member that could not be started is recorded as: the reason

@@ -2382,26 +2382,50 @@ fn run_wave(
 ) -> Vec<(String, Outcome)> {
     let (tx, rx) = mpsc::channel();
     let mut running = 0;
+    // One thread per member — except that the sealed members of one domain
+    // share one, and take their runs on it in wave order: they run one at a
+    // time by design (`crate::sealed::turn_of`), and a shared thread is what
+    // makes *which* of them runs first the wave's order rather than a race for
+    // the domain's turn.
+    let mut threads: Vec<(Option<String>, Vec<&String>)> = Vec::new();
     for name in wave {
-        let Some((invocation, scratch)) = invocations.get(name) else {
+        let Some((_, scratch)) = invocations.get(name) else {
             continue;
         };
-        let member_emitter = member_emitter(emitter, name, invocation.persona.as_deref(), scratch);
-        let (name, invocation, scratch, tx) = (
-            name.clone(),
-            invocation.clone(),
-            scratch.clone(),
-            tx.clone(),
-        );
+        let domain = crate::sealed::of(scratch).map(|seal| seal.name().to_string());
+        match threads
+            .iter_mut()
+            .find(|(of, _)| domain.is_some() && *of == domain)
+        {
+            Some((_, members)) => members.push(name),
+            None => threads.push((domain, vec![name])),
+        }
+    }
+    for (_, members) in threads {
+        let members: Vec<_> = members
+            .into_iter()
+            .filter_map(|name| {
+                let (invocation, scratch) = invocations.get(name)?;
+                Some((
+                    name.clone(),
+                    invocation.clone(),
+                    scratch.clone(),
+                    member_emitter(emitter, name, invocation.persona.as_deref(), scratch),
+                ))
+            })
+            .collect();
+        running += members.len();
+        let tx = tx.clone();
         let (turns, stop_when_quiet) = (Arc::clone(turns), stop_when_quiet.cloned());
-        running += 1;
         std::thread::spawn(move || {
-            let _turn = turns.take(&name);
-            if stop_when_quiet.is_some_and(|live| live.quiet()) {
-                return;
+            for (name, invocation, scratch, member_emitter) in members {
+                let _turn = turns.take(&name);
+                if stop_when_quiet.as_ref().is_some_and(|live| live.quiet()) {
+                    continue;
+                }
+                let outcome = member::run(&invocation, &member_emitter, bounds, &scratch);
+                let _ = tx.send((name, outcome));
             }
-            let outcome = member::run(&invocation, &member_emitter, bounds, &scratch);
-            let _ = tx.send((name, outcome));
         });
     }
     drop(tx);

@@ -457,16 +457,8 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
         .workspace
         .spawn_with(&["run", "./graph.yaml", "--dir", &dir], &env);
 
-    // The two-party member's worker turn is in flight, held open on its control
-    // socket inside the domain.
-    until("the sealed worker's turn to be in flight", || {
-        sandbox.workspace.at("two-parked").exists()
-    });
-    let run_id = sandbox.workspace.record()["run_id"]
-        .as_str()
-        .expect("the run recorded its id")
-        .to_string();
-
+    // Sealed members of one domain run one at a time, in wave order: the
+    // refused chain first, then the single-sided member, then the conversation.
     // Heartbeats keep arriving for the single-sided member after its failed
     // view, while its turn is held open.
     until("a heartbeat after the failed pre-turn view", || {
@@ -481,6 +473,16 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
         })
     });
     std::fs::write(sandbox.workspace.at("solo-release"), "go").expect("release");
+
+    // The two-party member's worker turn is in flight, held open on its control
+    // socket inside the domain.
+    until("the sealed worker's turn to be in flight", || {
+        sandbox.workspace.at("two-parked").exists()
+    });
+    let run_id = sandbox.workspace.record()["run_id"]
+        .as_str()
+        .expect("the run recorded its id")
+        .to_string();
 
     // An interrupt redirects the held turn: its words go into the domain, and
     // what comes back is a classification. The turn it opens says what it is
@@ -1177,8 +1179,27 @@ fn a_sealed_member_whose_harness_is_working_is_not_condemned() {
 /// sealed there, with each member's scratch under `agentgraph/<member>` in that
 /// area; the area is its opener's, and only the scratches go when the members
 /// settle.
+///
+/// **Two sealed members of one wave, sharing that one area, never overlap and
+/// both succeed — every time.** oneagentgraph runs the sealed members of one
+/// domain one at a time by design (`docs/contract.md`), because two sealed runs
+/// reaching a directory oneharness has not created yet at the same instant
+/// leave one of them refused. So this journey is run [`REPETITIONS`] times
+/// over, each on a fresh domain — where every such directory is still to be
+/// created — and each time the second member starts only after the first has
+/// settled.
 #[test]
 fn a_graph_that_inherits_its_live_area_runs_every_member_sealed_in_it() {
+    for repetition in 0..REPETITIONS {
+        two_sealed_members_share_one_inherited_area(repetition);
+    }
+}
+
+/// How many times the shared-area journey is repeated: enough that a start-up
+/// race losing once in tens of runs would show.
+const REPETITIONS: usize = 20;
+
+fn two_sealed_members_share_one_inherited_area(repetition: usize) {
     let sandbox = Sandbox::new();
     sandbox.profile("open.toml", None, "inherited", &[("cleared", &[])]);
     let (entered, release) = (
@@ -1192,10 +1213,6 @@ fn a_graph_that_inherits_its_live_area_runs_every_member_sealed_in_it() {
         "    agent:\n      oneharness_config: ./open.toml\n",
         "    judge:\n      oneharness_config: ./open.toml\n",
         "    mode: bypass\n",
-        // One after the other: the two share the one area this process
-        // inherited, and what is under test is where each runs, not what two
-        // sealed runs do to one area at the same instant.
-        "    deps: [solo]\n",
         "  solo:\n    kind: oneharness\n    oneharness_config: ./open.toml\n",
     ));
     // The opener: this journey, opening the area the way a host does and
@@ -1240,6 +1257,31 @@ fn a_graph_that_inherits_its_live_area_runs_every_member_sealed_in_it() {
         eprintln!("--- store ---\n{}", sandbox.stored());
     }
     run.expect_code(0);
+    // The two were started in one wave and did not overlap: the conversation
+    // started only once the single-sided member had settled.
+    let kinds: Vec<(String, String)> = run
+        .events()
+        .iter()
+        .map(|event| {
+            (
+                event["labels"]["member"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                event["kind"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    let at = |member: &str, kind: &str| {
+        kinds
+            .iter()
+            .position(|(of, what)| of == member && what == kind)
+            .unwrap_or_else(|| panic!("repetition {repetition}: no {kind} of {member}: {kinds:?}"))
+    };
+    assert!(
+        at("solo", "member-settled") < at("two", "member-started"),
+        "repetition {repetition}: the two sealed members overlapped: {kinds:?}"
+    );
     // No member named a domain, and every one ran sealed in the inherited one.
     for member in ["two", "solo"] {
         assert_eq!(of(&run, member, "member-settled").len(), 1, "{member}");

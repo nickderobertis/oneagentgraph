@@ -858,6 +858,13 @@ pub fn run(invocation: &Invocation, emitter: &Emitter, bounds: Bounds, scratch: 
     // its own, started inside that area — see `crate::host`. One this process
     // inherited its area for runs here, as every unsealed member does, and what
     // became of it leaves as its classification.
+    // Sealed members of one domain run one at a time — `crate::sealed::turn_of`
+    // says why — so a sealed member waits here for its domain's turn and holds
+    // it for the whole of this run.
+    let turn = crate::sealed::of(scratch).map(|seal| crate::sealed::turn_of(seal.name()));
+    let _turn = turn
+        .as_ref()
+        .map(|turn| turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
     if let Some((seal, spec)) = crate::sealed::hosted(scratch) {
         return seal.outcome(crate::host::run(&seal, &spec, emitter));
     }
