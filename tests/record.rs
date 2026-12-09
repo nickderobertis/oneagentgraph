@@ -20,8 +20,11 @@
 //! * `control.v2.json` — the shapes the build before the offer protocol wrote:
 //!   the same three, plus the note endpoint a two-party member's own thread
 //!   binds. It must keep reading for `control.v1.json`'s reason.
-//! * `control.v3.json` — what this build writes, byte for byte: the same shapes,
-//!   plus the supervisor turn a two-party member's judge side now asks for.
+//! * `control.v3.json` — the shapes the build before sealed members wrote: the
+//!   same ones, plus the supervisor turn a two-party member's judge side asks
+//!   for. It must keep reading for `control.v1.json`'s reason.
+//! * `control.v4.json` — what this build writes, byte for byte: the same shapes,
+//!   plus the record of a sealed member, which names its domain and no address.
 //! * `member-died.json` — the three shapes of the one *event* payload that
 //!   changed when onejudge became a library, and again when an exhausted chain
 //!   became its own cause. It is not in `record.json`, but it is in the
@@ -35,7 +38,7 @@
 //!   the ones they gained: `note-admitted` and `note-withdrawn` at `@2`, and
 //!   `cron-fired` and `cron-reset` at `@1`. A payload naming no scheduled note
 //!   and no cause is byte for byte what it always was.
-//! * `graph.v4.yaml` … `graph.v13.yaml` — the graph config
+//! * `graph.v4.yaml` … `graph.v14.yaml` — the graph config
 //!   schema, which is versioned for the same reason and read on the *other* side
 //!   of the same promise: this build does not write these, an author does, and a
 //!   document written against an older schema has to keep meaning what it said.
@@ -46,8 +49,8 @@
 //!   `dir` and `schedule` in version 9, and its onejudge `judge_settings` and
 //!   each judge's own `settings` in version 10, a two-party member's
 //!   `scheduled_notes` and every clock's `reset_on` in version 11, a paced
-//!   two-party member's `idle_compact` in version 12, and a two-party member's
-//!   `required_skills` in version 13.
+//!   two-party member's `idle_compact` in version 12, a two-party member's
+//!   `required_skills` in version 13, and a member's `domain` in version 14.
 //!
 //!   One key left every one of them at once, by removal rather than by a
 //!   version: a schedule's `resettable`, which `reset_on` replaced. These
@@ -139,7 +142,7 @@ fn golden_graph() -> GraphConfig {
             (
                 "reporter".to_string(),
                 Member::Oneharness(OneharnessMember {
-                    domain: None,
+                    domain: Some("acme".into()),
                     oneharness_config: ConfigRef("./oneharness.toml".into()),
                     persona: Some(ConfigRef("./reporter.yaml".into())),
                     task: None,
@@ -229,7 +232,7 @@ fn surfaced() -> EventFilter {
 /// back to the same graph, and validates as a runnable one.
 #[test]
 fn the_current_graph_golden_is_exactly_what_this_build_reads_and_writes() {
-    let golden = include_str!("golden/graph.v13.yaml");
+    let golden = include_str!("golden/graph.v14.yaml");
     let written = oneagentgraph::yaml::to_string(&golden_graph()).expect("a graph serializes");
     assert_eq!(
         written, golden,
@@ -357,6 +360,44 @@ fn a_version_twelve_graph_still_reads_and_is_refused_the_required_skills_it_pred
     );
 }
 
+/// A graph written against the schema before a member could name a domain reads
+/// unchanged, gains no `domain` when written back — a document that names none
+/// is sealed by nothing this field does — and is refused by the field's name if
+/// it names one anyway.
+#[test]
+fn a_version_thirteen_graph_still_reads_and_is_refused_the_domain_it_predates() {
+    let golden = include_str!("golden/graph.v13.yaml");
+    let graph: GraphConfig =
+        oneagentgraph::yaml::from_str(golden).expect("a version 13 graph still reads");
+    assert_eq!(
+        graph.version,
+        oneagentgraph::config::FIRST_DOMAIN_VERSION - 1
+    );
+    oneagentgraph::config::validate(&graph).expect("a version 13 graph still validates");
+    let written = oneagentgraph::yaml::to_string(&graph).expect("a graph serializes");
+    assert_eq!(written, golden, "a version 13 document did not round-trip");
+    assert!(graph
+        .members
+        .values()
+        .all(|member| member.domain().is_none()));
+
+    let asking: GraphConfig = oneagentgraph::yaml::from_str(&golden.replace(
+        "    kind: oneharness\n",
+        "    kind: oneharness\n    domain: acme\n",
+    ))
+    .expect("it still parses");
+    let error = oneagentgraph::config::validate(&asking)
+        .expect_err("the field postdates the schema this document declares");
+    assert!(
+        error.to_string().contains("`domain`")
+            && error.to_string().contains(&format!(
+                "requires graph schema version {}",
+                oneagentgraph::config::FIRST_DOMAIN_VERSION
+            )),
+        "{error}"
+    );
+}
+
 /// Every graph golden, written as it was before `resettable` was removed — the
 /// reporter's schedule declaring it — is refused by that key's name, naming
 /// `reset_on` as what replaced it, whichever schema version the document
@@ -374,6 +415,7 @@ fn a_golden_still_declaring_resettable_is_refused_naming_reset_on() {
         include_str!("golden/graph.v11.yaml"),
         include_str!("golden/graph.v12.yaml"),
         include_str!("golden/graph.v13.yaml"),
+        include_str!("golden/graph.v14.yaml"),
     ];
     for golden in goldens {
         let declared = "      start_after: 1800\n";
@@ -1258,6 +1300,16 @@ fn golden_controls() -> Vec<ControlRecord> {
             notes: None,
             supervisor: None,
         },
+        // A sealed member: its turn is addressed inside its domain, so the
+        // record names the domain and no address.
+        ControlRecord {
+            schema_version: CONTROL_SCHEMA_VERSION,
+            turn: Turn::Sealed {
+                domain: "acme".into(),
+            },
+            notes: None,
+            supervisor: None,
+        },
     ]
 }
 
@@ -1271,7 +1323,7 @@ fn golden_controls() -> Vec<ControlRecord> {
 /// the same store and a written `null` would claim otherwise.
 #[test]
 fn the_control_goldens_are_exactly_what_this_build_writes() {
-    let golden = include_str!("golden/control.v3.json");
+    let golden = include_str!("golden/control.v4.json");
     let written = format!(
         "{}\n",
         serde_json::to_string_pretty(&golden_controls()).expect("the records serialize")
@@ -1279,7 +1331,7 @@ fn the_control_goldens_are_exactly_what_this_build_writes() {
     assert_eq!(
         written, golden,
         "control.json's shape changed. If that was deliberate, bump \
-         CONTROL_SCHEMA_VERSION and commit a new golden *beside* control.v3.json — a run in \
+         CONTROL_SCHEMA_VERSION and commit a new golden *beside* control.v4.json — a run in \
          flight was written by the build before this one."
     );
 
@@ -1592,4 +1644,20 @@ fn a_record_naming_a_stream_elsewhere_does_not_move_where_a_signal_is_written() 
         "trigger wrote through the record's events_path and escaped the run store: {}",
         elsewhere.display()
     );
+}
+
+/// The shape written before a member could be sealed still reads, exactly as it
+/// was written: no record of it is a sealed one.
+#[test]
+fn the_shape_written_before_sealed_members_still_reads() {
+    let read: Vec<ControlRecord> =
+        serde_json::from_str(include_str!("golden/control.v3.json")).expect("the v3 golden reads");
+    assert_eq!(read.len(), 5, "the v3 golden lost a record");
+    for record in &read {
+        assert_eq!(record.schema_version, 3, "a v3 record changed version");
+        assert!(
+            !matches!(record.turn, Turn::Sealed { .. }),
+            "a record written before sealed members claimed one"
+        );
+    }
 }

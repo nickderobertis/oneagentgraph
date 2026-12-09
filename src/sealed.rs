@@ -742,7 +742,8 @@ pub(crate) fn outward(
             }
             shaped
         }
-        EventKind::MemberHeartbeat => payload.clone(),
+        // A heartbeat says the member is alive, and nothing else.
+        EventKind::MemberHeartbeat => Map::new(),
         EventKind::TurnStarted => {
             let mut shaped = only(payload, &["turn", "role", "started_at", "origin"]);
             shaped.insert("instruction".into(), empty());
@@ -804,7 +805,16 @@ pub(crate) fn outward(
         EventKind::NoteAdmitted => {
             only(payload, &["member", "addressee", "offer", "scheduled_note"])
         }
-        EventKind::NoteWithdrawn => only(payload, &["member", "offer", "reason", "scheduled_note"]),
+        EventKind::NoteWithdrawn => {
+            // Why a note was withdrawn is one of four words; held to a token so
+            // nothing else can ride the field.
+            let mut shaped = only(payload, &["member", "offer", "scheduled_note"]);
+            if let Some(reason) = payload.get("reason").and_then(Value::as_str) {
+                shaped.insert("reason".into(), Value::String(token(reason)));
+            }
+            shaped
+        }
+
         EventKind::CronFired => only(payload, &["scheduled_note", "undelivered"]),
         EventKind::CronReset => only(payload, &["scheduled_note", "cause"]),
         EventKind::FallbackAdvanced => {

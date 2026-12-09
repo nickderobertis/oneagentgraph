@@ -2601,8 +2601,10 @@ mod tests {
         assert_eq!(declared.len(), 18);
         for (kind, schema) in &declared {
             // A version moves with any change to its payload's shape: the turn
-            // records lost their always-present content fields, and the two
-            // note payloads gained `scheduled_note` and two withdrawal reasons.
+            // records lost their always-present content fields, the two note
+            // payloads gained `scheduled_note` and two withdrawal reasons, and
+            // every payload then gained `domain` — with a sealed member's own
+            // fields beside it on the kinds that carry them.
             let version = if matches!(
                 kind,
                 EventKind::TurnStarted
@@ -2611,9 +2613,9 @@ mod tests {
                     | EventKind::NoteAdmitted
                     | EventKind::NoteWithdrawn
             ) {
-                2
+                3
             } else {
-                1
+                2
             };
             let expected = format!("agent.agentgraph.{}@{version}", kind.as_str());
             assert_eq!(schema.to_string(), expected);
