@@ -46,12 +46,6 @@ set -uo pipefail
 # on, while refusing a judge reply that leaves a selected rule unanswered (0.4.11).
 # tests/judged-lint/lint_llm_diff.rs drives the installed release end to end.
 readonly LLMLINT_MIN="0.4.11"
-# Ceiling on the oneharness that comes along with it. oneharness 0.35 reports a
-# `domain_replacements` list in `oneharness config`, and llmlint through 0.4.13
-# reads every entry there as a {value, source} setting, so it refuses the
-# configuration and no judged run starts. Lift the ceiling with the llmlint
-# release that reads that output.
-readonly ONEHARNESS_BELOW="0.35"
 readonly BIN_DIR="$HOME/.local/bin"
 
 log() { printf 'setup-llmlint: %s\n' "$*" >&2; }
@@ -66,9 +60,8 @@ ensure_toolchain() {
   fi
   # llmlint-cli pulls oneharness-cli as a dependency into the same tool venv, where
   # llmlint discovers the `oneharness` binary beside its own — no separate install.
-  log "installing llmlint-cli >= $LLMLINT_MIN (oneharness-cli < $ONEHARNESS_BELOW) via uv tool"
-  uv tool install --upgrade "llmlint-cli>=$LLMLINT_MIN" \
-    --with "oneharness-cli<$ONEHARNESS_BELOW" >&2 \
+  log "installing llmlint-cli >= $LLMLINT_MIN via uv tool"
+  uv tool install --upgrade "llmlint-cli>=$LLMLINT_MIN" >&2 \
     || log "llmlint-cli install failed (continuing)"
 }
 
