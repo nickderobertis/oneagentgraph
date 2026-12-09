@@ -787,6 +787,67 @@ pub(crate) fn report(report: &Value) -> Value {
     shaped
 }
 
+/// One verdict as it leaves a domain, built field by field rather than copied
+/// and trimmed: its kind as a token, its value when that is a boolean or a
+/// number, its usage when every figure of it is a number — and an empty
+/// criterion and reason, which are the conversation's own words. Nothing a
+/// verdict did not name here survives.
+fn outward_verdict(verdict: &Value) -> Value {
+    let judged = verdict.get("verdict");
+    let mut inner = Map::new();
+    if let Some(value) = judged
+        .and_then(|judged| judged.get("value"))
+        .filter(|value| value.is_boolean() || value.is_number())
+    {
+        inner.insert("value".into(), value.clone());
+    }
+    inner.insert("reason".into(), Value::String(String::new()));
+    if let Some(Value::Object(usage)) = judged.and_then(|judged| judged.get("usage")) {
+        let figures: Map<String, Value> = usage
+            .iter()
+            .filter(|(_, figure)| figure.is_number())
+            .map(|(name, figure)| (name.clone(), figure.clone()))
+            .collect();
+        inner.insert("usage".into(), Value::Object(figures));
+    }
+    let mut shaped = Map::new();
+    shaped.insert("criterion".into(), Value::String(String::new()));
+    if let Some(kind) = verdict.get("kind") {
+        shaped.insert(
+            "kind".into(),
+            match kind.as_str() {
+                Some(word) => Value::String(token(word)),
+                // A numeric verdict's kind is a mapping naming its scale.
+                None => Value::Object(
+                    kind.as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter(|(_, part)| {
+                            part.is_number()
+                                || part
+                                    .as_array()
+                                    .is_some_and(|scale| scale.iter().all(Value::is_number))
+                        })
+                        .map(|(name, part)| (name.clone(), part.clone()))
+                        .collect(),
+                ),
+            },
+        );
+    }
+    shaped.insert("verdict".into(), Value::Object(inner));
+    Value::Object(shaped)
+}
+
+/// Whether `id` is one an artifact reference may leave a domain with: one
+/// token of letters, digits, `.`, `_` and `-`, so it names something and says
+/// nothing.
+fn is_reference(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 /// `payload` holding only `kept`, each as it was written.
 fn only(payload: &Map<String, Value>, kept: &[&str]) -> Map<String, Value> {
     kept.iter()
@@ -940,6 +1001,10 @@ pub fn outward(
         EventKind::OneharnessSession => {
             // The history's id names it inside the domain; where it is filed
             // locates the store, and its size is the store's to say.
+            artifacts.retain(|artifact| {
+                artifact.kind == crate::event::ONEHARNESS_SESSION_ARTIFACT
+                    && payload.get("history_id").and_then(Value::as_str) == Some(&artifact.id)
+            });
             for artifact in &mut artifacts {
                 artifact.bytes = 0;
             }
@@ -969,31 +1034,15 @@ pub fn outward(
             shaped
         }
         EventKind::MemberSettled => {
+            // The one artifact a settle carries is its report's reference.
+            artifacts.retain(|artifact| artifact.kind == "report" && is_reference(&artifact.id));
             // Each verdict keeps its kind and value; a criterion and a reason
             // are the conversation's own words.
             let mut shaped = only(payload, &["completed", "bar_fingerprint", "sealed_report"]);
             let verdicts: Vec<Value> = payload
                 .get("verdict")
                 .and_then(Value::as_array)
-                .map(|verdicts| {
-                    verdicts
-                        .iter()
-                        .map(|verdict| {
-                            let mut kept = verdict.clone();
-                            if let Some(named) = kept.as_object_mut() {
-                                if named.contains_key("criterion") {
-                                    named.insert("criterion".into(), empty());
-                                }
-                                if let Some(Value::Object(inner)) = named.get_mut("verdict") {
-                                    if inner.contains_key("reason") {
-                                        inner.insert("reason".into(), empty());
-                                    }
-                                }
-                            }
-                            kept
-                        })
-                        .collect()
-                })
+                .map(|verdicts| verdicts.iter().map(outward_verdict).collect())
                 .unwrap_or_default();
             shaped.insert("verdict".into(), Value::Array(verdicts));
             shaped.insert(
@@ -1067,6 +1116,18 @@ pub fn outward(
             shaped
         }
     };
+    // An artifact reference is published by two kinds and no other, each held
+    // to its own shape above: anything else riding a sealed envelope is
+    // nothing this build put there.
+    if !matches!(
+        kind,
+        EventKind::GraphStarted
+            | EventKind::GraphSettled
+            | EventKind::OneharnessSession
+            | EventKind::MemberSettled
+    ) {
+        artifacts.clear();
+    }
     if !matches!(kind, EventKind::GraphStarted | EventKind::GraphSettled) {
         shaped.insert("domain".into(), Value::String(domain.to_string()));
     }
@@ -1180,6 +1241,64 @@ mod tests {
         assert_eq!(shaped["sealed_report"], "acme:onejudge/r1");
         assert_eq!(shaped["completion_reason"], "completed");
         assert_eq!(shaped["verdict"][0]["verdict"]["value"], true);
+    }
+
+    #[test]
+    fn a_verdict_and_an_artifact_leave_as_the_shape_named_for_them_and_nothing_more() {
+        let artifact = |id: &str, kind: &str| Artifact {
+            id: id.into(),
+            kind: kind.into(),
+            bytes: 9,
+        };
+        let payload = map(serde_json::json!({
+            "completed": true,
+            "verdict": [{
+                "criterion": "words", "kind": "boolean", "smuggled": "qzplanted",
+                "verdict": {"value": true, "reason": "words", "extra": "qzplanted",
+                            "usage": {"input_tokens": 3, "note": "qzplanted"}},
+            }],
+        }));
+        let (shaped, artifacts) = outward(
+            "acme",
+            EventKind::MemberSettled,
+            &payload,
+            vec![
+                artifact("report-run-1", "report"),
+                artifact("qzplanted words", "report"),
+                artifact("report-run-1", "other"),
+            ],
+        );
+        assert_eq!(
+            shaped["verdict"],
+            serde_json::json!([{
+                "criterion": "", "kind": "boolean",
+                "verdict": {"value": true, "reason": "", "usage": {"input_tokens": 3}},
+            }])
+        );
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].id, "report-run-1");
+
+        // A session's artifact is the history it names, with no size; one
+        // naming anything else, and any artifact on another kind, is dropped.
+        let session = map(serde_json::json!({"history_id": "h1", "role": "agent", "turn": 1}));
+        let (_, artifacts) = outward(
+            "acme",
+            EventKind::OneharnessSession,
+            &session,
+            vec![
+                artifact("h1", crate::event::ONEHARNESS_SESSION_ARTIFACT),
+                artifact("elsewhere", crate::event::ONEHARNESS_SESSION_ARTIFACT),
+            ],
+        );
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!((artifacts[0].id.as_str(), artifacts[0].bytes), ("h1", 0));
+        let (_, artifacts) = outward(
+            "acme",
+            EventKind::TurnStarted,
+            &session,
+            vec![artifact("h1", "report")],
+        );
+        assert!(artifacts.is_empty());
     }
 
     #[test]

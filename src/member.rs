@@ -359,7 +359,8 @@ impl Kind {
 /// on: provider throttling, an OOM kill, a watchdog, and a harness that never
 /// started otherwise all reach it as the same dead process, and a rule spelled
 /// two ways is a branch that silently stops matching.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Rule {
     /// The member could not be started at all.
     Unstartable,

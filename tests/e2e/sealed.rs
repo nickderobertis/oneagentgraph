@@ -1750,3 +1750,223 @@ fn an_interrupt_of_a_sealed_member_between_firings_answers_no_turn() {
     let output = child.wait_with_output().expect("the run finishes");
     assert!(output.status.code().is_some());
 }
+
+/// One sealed single-sided member whose turn is held open, and the run id an
+/// interrupt names it by.
+fn held_single(
+    sandbox: &Sandbox,
+    extra: &[(&'static str, String)],
+) -> (std::process::Child, String, PathBuf) {
+    sealed_single(sandbox);
+    let (entered, release) = (
+        sandbox.workspace.at("entered"),
+        sandbox.workspace.at("release"),
+    );
+    let dir = sandbox.workspace.dir().display().to_string();
+    let task = format!(
+        "fake:complete-now fake:entered={} fake:hold={}",
+        entered.display(),
+        release.display()
+    );
+    let mut env = sandbox.env();
+    env.extend(extra.iter().cloned());
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let child = sandbox.workspace.spawn_with(
+        &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
+        &env,
+    );
+    until("the sealed turn to be in flight", || entered.exists());
+    let run_id = sandbox.workspace.record()["run_id"]
+        .as_str()
+        .expect("the run recorded its id")
+        .to_string();
+    (child, run_id, release)
+}
+
+/// A redirection oneharness will not take is refused like any other bad
+/// argument — exit 2 — and a sealed member's `turn-interrupted` says so as the
+/// outcome `invalid`, with what oneharness said about it kept in the domain.
+#[test]
+fn a_redirection_a_sealed_turn_will_not_take_is_published_as_invalid() {
+    let sandbox = Sandbox::new();
+    // An `oneharness` whose `interrupt` refuses its input the way oneharness
+    // does: on stderr, with its usage code, and no answer frame.
+    let refusing = sandbox.script(
+        "oneharness-refusing.sh",
+        &format!(
+            "if [ \"$1\" != interrupt ]; then exec {:?} \"$@\"; fi\nprintf '%s\\n' {:?} >&2\nexit 2\n",
+            oneharness_bin(),
+            canary("refused-input")
+        ),
+    );
+    let (child, run_id, release) = held_single(
+        &sandbox,
+        &[(
+            "ONEAGENTGRAPH_ONEHARNESS_BIN",
+            refusing.display().to_string(),
+        )],
+    );
+    let interrupt = sandbox.run(&["interrupt", &run_id, "solo", "--input", "look again"]);
+    interrupt.expect_code(2);
+    let payload = &interrupt.of_kind("turn-interrupted")[0]["payload"];
+    assert_eq!(payload["outcome"], "invalid", "{payload}");
+    assert_eq!(payload["delivered"], false, "{payload}");
+    assert_eq!(payload["reason"], "", "{payload}");
+    assert_eq!(payload["domain"], DOMAIN, "{payload}");
+    for surface in [&interrupt.stdout, &interrupt.stderr] {
+        assert!(!surface.contains(CANARY), "{surface}");
+    }
+    std::fs::write(&release, "go").expect("release");
+    let output = child.wait_with_output().expect("the run finishes");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(sandbox.stored().contains(&canary("refused-input")));
+    assert!(!sandbox.state_text().contains(CANARY));
+}
+
+/// A note offered to a sealed conversation's live turn reaches it, and the
+/// member publishes what became of it as a classification: that it was
+/// accepted and how, and no reason.
+#[test]
+fn a_note_to_a_sealed_conversation_is_published_as_its_classification() {
+    use oneagentgraph::control::{self, Addressee, Note, NoteDelivery};
+    let sandbox = Sandbox::new();
+    sandbox.profile("open.toml", None, "noted", &[("cleared", &[])]);
+    sandbox.workspace.graph(&two_party(
+        14,
+        Some(DOMAIN),
+        "open.toml",
+        "      oneharness_config: ./open.toml\n",
+    ));
+    let (entered, release) = (
+        sandbox.workspace.at("entered"),
+        sandbox.workspace.at("release"),
+    );
+    let dir = sandbox.workspace.dir().display().to_string();
+    let task = format!(
+        "fake:complete-now fake:entered={} fake:hold={}",
+        entered.display(),
+        release.display()
+    );
+    let env = sandbox.env();
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let child = sandbox.workspace.spawn_with(
+        &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
+        &env,
+    );
+    until("the sealed worker's turn to be in flight", || {
+        entered.exists()
+    });
+    let run_id = oneagentgraph::run::RunId::parse(
+        sandbox.workspace.record()["run_id"]
+            .as_str()
+            .expect("the run recorded its id"),
+    )
+    .expect("a run id");
+    let member = oneagentgraph::run::MemberName::parse("two").expect("a member");
+    // Taken at the turn's end, so the held turn is left to finish on its own.
+    let note = Note::new(Addressee::Worker, "one more thing")
+        .expect("a note with text in it")
+        .with_delivery(control::NoteDeliveryMode::TurnEnd);
+    let offered = {
+        let state = sandbox.workspace.state();
+        std::thread::spawn(move || {
+            control::note(&state, &run_id, &member, &note, &oneharness_bin())
+                .expect("the run and its member are addressable")
+        })
+    };
+    until("the note to be admitted", || {
+        journal(&sandbox)
+            .iter()
+            .any(|event| is(event, "two", "note-admitted"))
+    });
+    std::fs::write(&release, "go").expect("release");
+    let delivery = offered.join().expect("the offer");
+    assert!(
+        matches!(delivery, NoteDelivery::Accepted(_)),
+        "the note was not accepted: {delivery:?}"
+    );
+    let output = child.wait_with_output().expect("the run finishes");
+    let run = Run {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    };
+    let noted: Vec<Value> = of(&run, "two", "turn-interrupted");
+    assert_eq!(noted.len(), 1, "{:?}", run.kinds());
+    let payload = &noted[0]["payload"];
+    assert_eq!(payload["delivered"], true, "{payload}");
+    assert_eq!(payload["domain"], DOMAIN, "{payload}");
+    assert!(payload["accepted"].is_string(), "{payload}");
+    assert!(payload["offer"].is_string(), "{payload}");
+    assert!(payload.get("reason").is_none(), "{payload}");
+    assert_eq!(
+        of(&run, "two", "note-admitted")[0]["payload"]["domain"],
+        DOMAIN
+    );
+}
+
+/// Inside an inherited live area a paced sealed conversation's `reset_on`
+/// restarts its hold, as it does for an unsealed one — what a hosted member is
+/// refused — and the restart it publishes is a sealed member's event.
+#[test]
+fn a_paced_sealed_conversation_inside_its_domain_is_reset_by_its_reset_on() {
+    let sandbox = Sandbox::new();
+    sandbox.profile("open.toml", None, "paced", &[("cleared", &[])]);
+    sandbox.workspace.graph(concat!(
+        "version: 14\nname: sealed-scope\n",
+        "members:\n  two:\n    kind: onejudge\n",
+        "    base_config: ./base.yaml\n",
+        "    agent:\n      oneharness_config: ./open.toml\n",
+        "    judge:\n      oneharness_config: ./open.toml\n",
+        "    mode: bypass\n",
+        "    background: false\n",
+        // Held an hour between turns, and restarted by the heartbeat the hold
+        // itself keeps publishing.
+        "    schedule: {every: 3600, start_after: 0, reset_on: {include: [{kind: member-heartbeat}]}}\n",
+    ));
+    let live = sandbox.domain().open_live("opener").expect("a live area");
+    let dir = sandbox.workspace.dir().display().to_string();
+    let mut env = sandbox.env();
+    env.extend(
+        live.child_env()
+            .into_iter()
+            .map(|(name, value)| (&*Box::leak(name.into_boxed_str()), value)),
+    );
+    env.push(("ONEAGENTGRAPH_HEARTBEAT_TIMEOUT", "8".to_string()));
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    // The supervisor asks for another turn, so the conversation is held.
+    let child = sandbox.workspace.spawn_with(
+        &[
+            "run",
+            "./graph.yaml",
+            "--task",
+            "fake:should-fail",
+            "--dir",
+            &dir,
+        ],
+        &env,
+    );
+    until("the hold to be restarted by its `reset_on`", || {
+        journal(&sandbox)
+            .iter()
+            .any(|event| is(event, "two", "cron-reset"))
+    });
+    let reset = journal(&sandbox)
+        .into_iter()
+        .find(|event| is(event, "two", "cron-reset"))
+        .expect("a restart");
+    assert_eq!(reset["payload"]["domain"], DOMAIN, "{reset}");
+    assert_eq!(
+        reset["payload"]["cause"]["kind"], "member-heartbeat",
+        "{reset}"
+    );
+    let run_id = sandbox.workspace.record()["run_id"]
+        .as_str()
+        .expect("the run recorded its id")
+        .to_string();
+    sandbox.run(&["cancel", &run_id]).expect_code(0);
+    let output = child.wait_with_output().expect("the run finishes");
+    assert!(output.status.code().is_some());
+    assert!(!sandbox.state_text().contains(CANARY));
+    live.close().expect("the opener closes its area");
+}
