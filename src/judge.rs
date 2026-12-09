@@ -535,6 +535,7 @@ impl Hold {
                     counting_since = self.state.restart.announce(
                         emitter,
                         as_payload(&crate::event::CronReset {
+                            domain: None,
                             scheduled_note: None,
                             cause: Some(cause),
                         }),
@@ -1432,6 +1433,9 @@ struct TurnJournal {
     pending: Option<TurnStarted>,
     worker: Option<crate::event::Transcript>,
     judge: Option<crate::event::Transcript>,
+    /// How many characters the worker's last finished words ran to, on a sealed
+    /// conversation — the count its reply is published with.
+    said: Option<u64>,
 }
 
 impl TurnJournal {
@@ -1465,6 +1469,7 @@ impl TurnJournal {
                     head -= 1;
                 }
                 self.pending = Some(TurnStarted {
+                    domain: None,
                     transcript: None,
                     turn: opened.turn as u64,
                     role: party(opened.role).as_str().to_string(),
@@ -1513,10 +1518,26 @@ impl TurnJournal {
                 // one of the panel's judges wrote a transcript.
                 self.opening(emitter, None);
                 self.judge = None;
-                ingest_referenced(observation, emitter, deliveries, None);
+                ingest_referenced(observation, emitter, deliveries, None, None);
             }
             _ => {
                 self.opening(emitter, None);
+                // What the worker's turn said, counted: a sealed turn's own
+                // finished words arrive as a `message` event carrying
+                // oneharness's count of them, and the turn's reply — whose text
+                // onejudge withholds — is published with the last one.
+                let said = match observation {
+                    Observation::Action(action) if action.event.kind == "message" => {
+                        self.said = action.event.chars;
+                        None
+                    }
+                    Observation::Message(message)
+                        if matches!(party(message.role), Party::Assistant) =>
+                    {
+                        self.said.take()
+                    }
+                    _ => None,
+                };
                 let reference = match observation {
                     Observation::Message(message)
                         if !matches!(party(message.role), Party::Assistant) =>
@@ -1525,7 +1546,7 @@ impl TurnJournal {
                     }
                     _ => self.worker.as_ref(),
                 };
-                ingest_referenced(observation, emitter, deliveries, reference);
+                ingest_referenced(observation, emitter, deliveries, reference, said);
             }
         }
     }
@@ -1545,15 +1566,25 @@ fn ingest(
     emitter: &Emitter,
     deliveries: &mut crate::note::Deliveries,
 ) {
-    ingest_referenced(observation, emitter, deliveries, None);
+    ingest_referenced(observation, emitter, deliveries, None, None);
 }
 
+/// [`ingest`], against the history a turn's content is referenced in, and — for
+/// a sealed member's message, whose text onejudge withholds — the count of the
+/// words that turn said, where the engine reported one.
 fn ingest_referenced(
     observation: &Observation<'_>,
     emitter: &Emitter,
     deliveries: &mut crate::note::Deliveries,
     transcript: Option<&crate::event::Transcript>,
+    said: Option<u64>,
 ) {
+    // A sealed conversation's observations arrive as their outward shape. A
+    // tool event reaches this seam twice — as `Tool`, which keeps its kind and
+    // order alone, and as `Action`, oneharness's own shape of it, which also
+    // carries the category and the count — so a sealed member publishes each
+    // event from `Action`, and the `Tool` copy of it is the one left out.
+    let sealed = emitter.domain().is_some();
     match observation {
         Observation::HistoryBegun(_) => {}
         Observation::TurnOpened(opened) => {
@@ -1569,6 +1600,7 @@ fn ingest_referenced(
             emitter.emit(
                 EventKind::TurnStarted,
                 as_payload(&TurnStarted {
+                    domain: None,
                     transcript: None,
                     turn: opened.turn as u64,
                     role: party(opened.role).as_str().to_string(),
@@ -1579,6 +1611,7 @@ fn ingest_referenced(
                 }),
             );
         }
+        Observation::Tool(_) if sealed => {}
         Observation::Tool(event) => {
             // Through the payload builder both member kinds share — see
             // [`crate::member::activity`].
@@ -1610,21 +1643,24 @@ fn ingest_referenced(
             // exactly as a single-sided member relays them, never as a tool
             // call.
             let event = action.event;
-            if !event.is_tool_activity() {
-                emitter.emit(
-                    EventKind::TurnActivity,
-                    as_payload(
-                        &activity(
-                            &event.kind,
-                            event.name.as_deref(),
-                            event.input.as_ref(),
-                            event.output.as_deref(),
-                            event.tool_call_id.as_deref(),
-                            event.index,
-                        )
-                        .reference(transcript),
-                    ),
-                );
+            if sealed || !event.is_tool_activity() {
+                let mut published = activity(
+                    &event.kind,
+                    event.name.as_deref(),
+                    event.input.as_ref(),
+                    event.output.as_deref(),
+                    event.tool_call_id.as_deref(),
+                    event.index,
+                )
+                .reference(transcript);
+                if sealed {
+                    published.category = event
+                        .category
+                        .and_then(|category| serde_json::to_value(category).ok())
+                        .and_then(|category| category.as_str().map(str::to_string));
+                    published.chars = event.chars;
+                }
+                emitter.emit(EventKind::TurnActivity, as_payload(&published));
             }
         }
         // A judge's own tool events are not relayed: `turn-activity` names no
@@ -1643,6 +1679,8 @@ fn ingest_referenced(
             emitter.emit(
                 EventKind::TurnMessage,
                 as_payload(&crate::event::TurnMessage {
+                    domain: None,
+                    chars: said.filter(|_| sealed),
                     transcript: transcript.cloned(),
                     turn: message.turn as u64,
                     role: party(message.role).as_str().to_string(),
@@ -1660,6 +1698,7 @@ fn ingest_referenced(
             emitter.emit(
                 EventKind::TurnCompleted,
                 as_payload(&TurnCompleted {
+                    domain: None,
                     turn: closed.turn as u64,
                     role: party(closed.role).as_str().to_string(),
                     usage: closed.usage.map(usage).unwrap_or_default(),
@@ -1672,6 +1711,7 @@ fn ingest_referenced(
             emitter.emit(
                 EventKind::JudgeDecided,
                 as_payload(&crate::event::JudgeDecided {
+                    domain: None,
                     turn: decided.turn as u64,
                     judge: decided.judge.to_string(),
                     kind: decided.kind.to_string(),
@@ -2149,6 +2189,7 @@ fn publish_attribution(emitter: &Emitter, telemetry: Option<&onejudge::Telemetry
     for attribution in &telemetry.attribution {
         for candidate in &attribution.fell_through {
             let advanced = FallbackAdvanced {
+                domain: None,
                 identity: candidate.harness.clone(),
                 reason: candidate.reason.clone(),
                 role: Some(Role::from(attribution.role)),
@@ -2224,6 +2265,7 @@ fn condemn(
 fn died(emitter: &Emitter, rule: Rule, cause: Cause, detail: &str) -> Outcome {
     let (detail, truncated) = bound_text(detail.trim());
     let payload = MemberDied {
+        domain: None,
         rule: rule.as_str().to_string(),
         cause,
         detail,
@@ -2534,6 +2576,8 @@ mod tests {
             duration_ms: None,
             status: None,
             timing_source: None,
+            category: None,
+            chars: None,
         };
         let reasoned = onejudge::ActionEvent {
             kind: "reasoning".into(),
@@ -2924,6 +2968,7 @@ mod tests {
             telemetry: None,
             processes: Vec::new(),
             judge_decisions: Vec::new(),
+            sealed_report: None,
         };
         assert_eq!(provider_cause(&classified), Cause::Quota);
 
@@ -2932,6 +2977,7 @@ mod tests {
             telemetry: None,
             processes: Vec::new(),
             judge_decisions: Vec::new(),
+            sealed_report: None,
         };
         assert_eq!(provider_cause(&bare), Cause::Unclassified);
 
@@ -2941,6 +2987,7 @@ mod tests {
             telemetry: None,
             processes: Vec::new(),
             judge_decisions: Vec::new(),
+            sealed_report: None,
         };
         assert_eq!(provider_cause(&config), Cause::Unclassified);
     }
@@ -2967,6 +3014,7 @@ mod tests {
             .expect("telemetry"),
             processes: Vec::new(),
             judge_decisions: Vec::new(),
+            sealed_report: None,
         }))
     }
 
@@ -3142,6 +3190,7 @@ mod tests {
                 telemetry: None,
                 processes: Vec::new(),
                 judge_decisions: Vec::new(),
+                sealed_report: None,
             })),
             &emitter,
             dir.path(),
@@ -3272,6 +3321,7 @@ mod tests {
             .expect("telemetry"),
             processes: Vec::new(),
             judge_decisions: Vec::new(),
+            sealed_report: None,
         })))
         .expect("send");
 

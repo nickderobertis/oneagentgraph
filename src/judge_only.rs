@@ -467,6 +467,7 @@ impl Judged {
             Verdict::CouldNotJudge { reason } => (Vec::new(), Some(reason.clone())),
         };
         JudgeVerdict {
+            domain: None,
             member: member.to_string(),
             bar_fingerprint: self.bar_fingerprint.as_str().to_string(),
             verdict: self.verdict.word(),
@@ -521,6 +522,7 @@ pub fn bar_fingerprint(
     let member = select(&mut graph, target.member.as_str(), persona)?.clone();
     let scratch = std::env::temp_dir();
     let context = Context {
+        domain: None,
         dir: &target.dir,
         scratch: &scratch,
         graph_dir: document.base_dir.as_deref(),

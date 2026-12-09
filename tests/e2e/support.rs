@@ -181,6 +181,21 @@ impl Workspace {
         }
     }
 
+    /// Run the binary as [`run_with`](Workspace::run_with) does, with environment
+    /// values that need not be text.
+    pub fn run_with_os(&self, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Run {
+        let mut command = self.command(args, &[]);
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let output = command.output().expect("the binary runs");
+        Run {
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+
     /// Run the binary as [`run`](Workspace::run) does, with a bound on the wait,
     /// for a journey whose run could outlive the command that started it.
     ///

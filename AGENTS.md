@@ -25,7 +25,8 @@ every new site** — a hop that stays has to name what the library does not expo
 in the code, at the site, and each of the ones that remain already does:
 `src/harness_process.rs` for `oneharness run`, `src/control.rs` for
 `oneagentgraph interrupt`, `src/continuation.rs` for `oneharness session
-context` and `oneharness compact`. Extend those rather than re-deriving them
+context` and `oneharness compact`, `src/host.rs` for a sealed member's own
+`oneagentgraph member-host` process. Extend those rather than re-deriving them
 here.
 
 Ships as a Rust library plus the `oneagentgraph` binary, distributed on
@@ -46,6 +47,14 @@ Adding a contract type without extending that test leaves the doc unproven.
 The contract is implemented: `run` resolves a graph, builds every member's
 invocation before launching anything, and merges what the members publish into
 one NDJSON stream.
+
+**A sealed member publishes classification and activity only.** A member
+sealed in a oneharness confidentiality domain (`src/sealed.rs`) leaves through
+one rule, `sealed::outward`, applied where its emitter stamps every envelope: an
+allow-list per event kind, so a payload field added later is withheld until it
+is named there. Add the field to that list on purpose, never around it; nothing
+of a sealed member's — a path under its live area included — is written under
+the run's state directory, printed, or put in an error.
 
 ## Stack and composition
 

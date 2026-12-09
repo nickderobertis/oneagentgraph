@@ -332,7 +332,8 @@ pub struct Request {
 /// (`<state_dir>/<run>/members/<member>/control.json`), which holds the worker
 /// address onejudge reported, and continues that conversation when the address
 /// was filed under this run's own directory — see [`crate::continuation`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Continues {
     /// The earlier run.
     pub run: RunId,
@@ -395,8 +396,23 @@ pub enum CancelMode {
 /// read outside that directory entirely. Parsing at the boundary is what makes
 /// that unrepresentable, and the alphabet is the one a graph's own member names
 /// are held to, so a name this refuses is one no graph could have declared.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct MemberName(String);
+
+impl TryFrom<String> for MemberName {
+    type Error = Error;
+
+    fn try_from(name: String) -> Result<Self, Error> {
+        Self::parse(&name)
+    }
+}
+
+impl From<MemberName> for String {
+    fn from(name: MemberName) -> Self {
+        name.0
+    }
+}
 
 impl MemberName {
     /// One `MEMBER` argument, parsed.
@@ -767,7 +783,8 @@ impl<'de> Deserialize<'de> for RunId {
 /// it names a field of the graph document, and one that names nothing refuses
 /// the run. A `(String, String)` in the public request would let a caller hand
 /// in an unparsed pair and reach the same code by another door.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Override {
     /// The dotted path into the graph document.
     path: String,
@@ -775,16 +792,61 @@ pub struct Override {
     value: String,
 }
 
+impl TryFrom<String> for Override {
+    type Error = Error;
+
+    /// One `PATH=VALUE`, held to what [`parse_set`] holds a `--set` to.
+    fn try_from(raw: String) -> Result<Self, Error> {
+        parse_set(&raw)
+    }
+}
+
+impl From<Override> for String {
+    fn from(set: Override) -> Self {
+        format!("{}={}", set.path, set.value)
+    }
+}
+
 /// One `--label k=v`, parsed.
 ///
 /// A type for the same reason: the key lands in an envelope's flattened labels,
 /// and which keys are usable there is decided once, here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Label {
     /// The label key.
     key: String,
     /// Its value.
     value: String,
+}
+
+impl TryFrom<String> for Label {
+    type Error = Error;
+
+    /// One `k=v`, held to what [`parse_label`] holds a `--label` to.
+    fn try_from(raw: String) -> Result<Self, Error> {
+        parse_label(&raw)
+    }
+}
+
+impl From<Label> for String {
+    fn from(label: Label) -> Self {
+        format!("{}={}", label.key, label.value)
+    }
+}
+
+impl Override {
+    /// The config path this override names.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The value it sets there, as text.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
+    }
 }
 
 impl Label {
@@ -1319,6 +1381,10 @@ fn run_announcing(
         apply_overrides(parsed, &request.overrides)
     })?;
     crate::config::validate(&graph)?;
+    // Which domain each member is sealed in, and the refusal of a member that
+    // cannot be held to one — before a directory is created or anything starts.
+    let domains = crate::sealed::validate(&graph, graph_document.base_dir.as_deref())?;
+    refuse_what_a_hosted_member_cannot_do(&graph, &domains, judging)?;
     // A judge-only run is this same run over the one member it judges: the
     // whole graph is validated as written, and then nothing but that member is
     // prepared, recorded or launched.
@@ -1413,6 +1479,10 @@ fn run_announcing(
     // refusal read as a graph that began, which is exactly what a caller wired
     // in early must not see.
     let mut invocations = BTreeMap::new();
+    // Each sealed member's hold on its domain, by its state directory; left —
+    // an area this run opened removed with everything in it — when this run
+    // returns on any path, and as each member settles for good before that.
+    let mut seals = crate::sealed::Registered::of_a_run();
     // The judged member's bar, for a judge-only run — computed as its launch is
     // prepared, before anything starts.
     let mut bar = None;
@@ -1421,9 +1491,29 @@ fn run_announcing(
         std::fs::create_dir_all(&scratch).map_err(|err| {
             Error::InvalidConfig(format!("cannot create {}: {err}", scratch.display()))
         })?;
+        // A sealed member's resolved configs are written inside its domain's
+        // live area, never under the run's state directory: `scratch` goes on
+        // naming the state directory every other module knows the member by.
+        let resolved = crate::sealed::resolve(
+            &graph,
+            name,
+            graph_document.base_dir.as_deref(),
+            &mut resolver,
+        )?;
+        let seal = crate::sealed::Seal::enter(name, &resolved)?;
+        if let Some(seal) = &seal {
+            let host = seal
+                .owned()
+                .then(|| crate::host::Spec::of(request, &run_id, MemberName::parse(name)))
+                .transpose()?;
+            seals.register(&scratch, Arc::clone(seal), host, &request.oneharness_bin);
+        }
         let context = Context {
             dir: &request.dir,
-            scratch: &scratch,
+            domain: seal.as_deref().map(crate::sealed::Seal::name),
+            scratch: seal
+                .as_deref()
+                .map_or(scratch.as_path(), crate::sealed::Seal::scratch),
             graph_dir: graph_document.base_dir.as_deref(),
             personas: graph.personas.as_deref(),
             task: request.task.as_deref(),
@@ -1612,11 +1702,8 @@ fn run_announcing(
                 continue;
             };
             let (invocation, _) = &invocations[name];
-            let member_emitter = emitter.with_labels(member::labels(
-                emitter.stream(),
-                name,
-                invocation.persona.as_deref(),
-            ));
+            let (_, scratch) = &invocations[name];
+            let member_emitter = member_emitter(&emitter, name, invocation, scratch);
             for (note, reset_on) in graph.members[name]
                 .scheduled_notes()
                 .iter()
@@ -1653,27 +1740,22 @@ fn run_announcing(
         // member in the wave has settled, and the sibling `start_after` exists to
         // pace is exactly the one that takes the whole run.
         for name in deferred {
-            let (invocation, _) = &invocations[&name];
+            let (invocation, scratch) = &invocations[&name];
             let schedule = graph.members[&name]
                 .schedule()
                 .expect("a deferred member is scheduled");
             // The same `member-started` a turn of its own would publish, plus
             // the delay before that turn: the member is up, and this names what
             // it will run when its clock comes due.
-            emitter
-                .with_labels(member::labels(
-                    emitter.stream(),
-                    &name,
-                    invocation.persona.as_deref(),
-                ))
-                .emit(
-                    EventKind::MemberStarted,
-                    member::started_payload(&MemberStarted {
-                        runner: member::runner(&invocation.launch),
-                        start_after: Some(schedule.first_turn_after(graph.version)),
-                        truncated: false,
-                    }),
-                );
+            member_emitter(&emitter, &name, invocation, scratch).emit(
+                EventKind::MemberStarted,
+                member::started_payload(&MemberStarted {
+                    domain: None,
+                    runner: member::runner(&invocation.launch),
+                    start_after: Some(schedule.first_turn_after(graph.version)),
+                    truncated: false,
+                }),
+            );
             let span = first_span(&schedule, graph.version);
             cron_threads.push(spawn_cron(
                 schedule,
@@ -1710,6 +1792,12 @@ fn run_announcing(
             },
         );
         for (name, outcome) in &outcomes {
+            // A member the run keeps no clock for has settled for good, so a
+            // live area this run opened for it is closed here rather than held
+            // until every sibling is done.
+            if clocked(&graph.members[name]).is_none() {
+                crate::sealed::settle(&invocations[name].1);
+            }
             record.members.insert(name.clone(), describe(outcome));
             settled.insert(name.clone(), outcome.clone());
             failed |= !outcome.is_success();
@@ -1788,12 +1876,14 @@ fn run_announcing(
         let persona = invocations
             .get(name)
             .and_then(|(invocation, _)| invocation.persona.as_deref());
-        emitter
-            .with_labels(member::labels(emitter.stream(), name, persona))
-            .emit(
-                EventKind::JudgeVerdict,
-                member::as_payload(&judged.payload(name)),
-            );
+        let labelled = match invocations.get(name) {
+            Some((invocation, scratch)) => member_emitter(&emitter, name, invocation, scratch),
+            None => emitter.with_labels(member::labels(emitter.stream(), name, persona)),
+        };
+        labelled.emit(
+            EventKind::JudgeVerdict,
+            member::as_payload(&judged.payload(name)),
+        );
     }
     let exit = match &judged {
         Some(judged) => judged.verdict.exit_code(),
@@ -1824,7 +1914,181 @@ fn run_announcing(
     record.exit_code = Some(exit);
     write_record(&root, &record)?;
     let _ = crate::scratch::reap(&root);
+    // A sealed member's processes are stamped with its scratch inside its
+    // domain's live area, which the reap of the run's own directory above does
+    // not reach.
+    for (_, scratch) in invocations.values() {
+        if crate::sealed::of(scratch).is_some() {
+            let _ = crate::scratch::reap(scratch);
+        }
+    }
+    drop(seals);
     Ok(Ran { exit, judged })
+}
+
+/// The emitter member `name` publishes through: the run's, labelled for it —
+/// and, for a sealed member, held to [`crate::sealed::outward`].
+fn member_emitter(
+    emitter: &Emitter,
+    name: &str,
+    invocation: &Invocation,
+    scratch: &Path,
+) -> Emitter {
+    let labelled = emitter.with_labels(member::labels(
+        emitter.stream(),
+        name,
+        invocation.persona.as_deref(),
+    ));
+    match crate::sealed::of(scratch) {
+        // A sealed member's views are published by the label and argv its
+        // graph declares, never by what a payload says they were.
+        Some(seal) => labelled
+            .sealed_in(seal.name())
+            .declaring(match &invocation.launch {
+                invoke::Launch::Harness(launch) => launch
+                    .views
+                    .iter()
+                    .map(|view| (view.label().to_string(), view.command()))
+                    .collect(),
+                invoke::Launch::Judge(_) => Vec::new(),
+            }),
+        None => labelled,
+    }
+}
+
+/// Refuse what a sealed member cannot do when its run is hosted in a process of
+/// its own — which is every sealed member of a graph that inherited no live
+/// area, and none of one that did.
+///
+/// The parent keeps the clocks; a scheduled note's seam and a paced
+/// conversation's `reset_on` are in-memory seams between a clock and the
+/// conversation it paces, and a judge-only run hands its material to the judge
+/// in memory too. Each works unchanged for a graph run **inside** the domain's
+/// live area, where the member runs in this process — so the refusal names the
+/// member and says to run the graph there, rather than running it with a
+/// declared clock silently missing.
+fn refuse_what_a_hosted_member_cannot_do(
+    graph: &GraphConfig,
+    domains: &BTreeMap<String, Option<crate::config::DomainName>>,
+    judging: Option<&crate::judge_only::Judging>,
+) -> Result<(), Error> {
+    if crate::sealed::ambient()?.is_some() {
+        return Ok(());
+    }
+    for (name, member) in &graph.members {
+        let Some(domain) = domains.get(name).and_then(|domain| domain.as_deref()) else {
+            continue;
+        };
+        let cannot = if judging.is_some_and(|judging| judging.member.as_str() == name) {
+            Some("be judged with `--judge-only`")
+        } else if !member.scheduled_notes().is_empty() {
+            Some("carry `scheduled_notes`")
+        } else if matches!(member, Member::Onejudge(_))
+            && member
+                .schedule()
+                .is_some_and(|schedule| schedule.reset_on.is_some())
+        {
+            Some("carry a `schedule` with `reset_on`")
+        } else {
+            None
+        };
+        if let Some(cannot) = cannot {
+            return Err(Error::InvalidConfig(format!(
+                "member {name:?} is sealed in domain {domain:?} and cannot {cannot} unless the \
+                 graph runs inside that domain's live area: this process inherited none, so the \
+                 member runs in a process of its own — start the graph from a process that \
+                 opened the area, handing it the area's `LiveArea::child_env()`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Run the one member a hosted member's process was started for — see
+/// [`crate::host`] — over the run directory its parent created, and answer how
+/// it came out.
+///
+/// The graph is read, overridden and validated exactly as its parent read it,
+/// and the member's invocation is built again inside the live area this process
+/// inherited. Its envelopes go to this process's standard output, unfiltered
+/// and under the run's own stream: the parent publishes each one.
+///
+/// # Errors
+///
+/// [`Error::InvalidConfig`] for anything that stops the member being built, and
+/// when this process inherited no live area of the member's domain.
+pub(crate) fn host_member(
+    spec: &crate::host::Spec,
+    env: &BTreeMap<String, String>,
+) -> Result<Outcome, Error> {
+    let mut resolver = Resolver::new();
+    let reference = crate::config::ConfigRef(spec.graph.clone());
+    let graph_document = resolver.resolve(&reference, None)?.clone();
+    let graph = read_graph(&graph_document.content, &spec.graph, |parsed| {
+        apply_background_env(parsed, env)?;
+        apply_overrides(parsed, &spec.overrides)
+    })?;
+    crate::config::validate(&graph)?;
+    let name = spec.member.as_str();
+    let member = graph
+        .members
+        .get(name)
+        .ok_or_else(|| Error::InvalidConfig(format!("this graph has no member called {name:?}")))?;
+    let run_id = &spec.run_id;
+    let graph_dir = graph_document.base_dir.as_deref();
+    let resolved = crate::sealed::resolve(&graph, name, graph_dir, &mut resolver)?;
+    let seal = crate::sealed::Seal::enter(name, &resolved)?
+        .filter(|seal| !seal.owned())
+        .ok_or_else(|| {
+            Error::InvalidConfig(format!(
+                "member {name:?} was started as a hosted member outside its domain's live area"
+            ))
+        })?;
+    let scratch = spec.state_dir.join(run_id).join(MEMBERS_DIR).join(name);
+    let mut seals = crate::sealed::Registered::of_a_hosted_member();
+    seals.register(&scratch, Arc::clone(&seal), None, &spec.oneharness_bin);
+    let context = Context {
+        dir: &spec.dir,
+        domain: Some(seal.name()),
+        scratch: seal.scratch(),
+        graph_dir,
+        personas: graph.personas.as_deref(),
+        task: spec.task.as_deref(),
+        task_text: TaskText::under(graph.version),
+        session: &format!("{run_id}-{name}"),
+        oneharness_bin: &spec.oneharness_bin,
+        background: graph.is_background(name),
+    };
+    let mut invocation = invoke::build(member, &context, &mut resolver)?;
+    if let (Some(continues), invoke::Launch::Judge(launch)) =
+        (&spec.continues, &mut invocation.launch)
+    {
+        launch.continuation = Some(crate::continuation::Continuation {
+            member: spec.member.clone(),
+            from_run: continues.run.clone(),
+            state_dir: spec.state_dir.clone(),
+            compact_above_tokens: continues.compact_above_tokens,
+            oneharness_bin: spec.oneharness_bin.clone(),
+        });
+    }
+    let mut member_env = env.clone();
+    for (key, value) in &graph.env {
+        member_env.insert(key.clone(), expand(value, env));
+    }
+    let bounds = Bounds::from_env(&member_env).map_err(Error::InvalidConfig)?;
+    let emitter = Emitter::new(run_id.to_string(), Box::new(std::io::stdout())).with_labels(
+        crate::event::Labels {
+            run_id: Some(run_id.to_string()),
+            extra: spec
+                .labels
+                .iter()
+                .map(|label| (label.key.clone(), Value::String(label.value.clone())))
+                .collect(),
+            ..crate::event::Labels::default()
+        },
+    );
+    let emitter = member_emitter(&emitter, name, &invocation, &scratch);
+    Ok(member::run(&invocation, &emitter, bounds, &scratch))
 }
 
 /// Start a graph on a scheduler thread and return a live handle.
@@ -2005,11 +2269,7 @@ fn spawn_cron(
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let (invocation, scratch) = &invocations[&name];
-        let member_emitter = emitter.with_labels(member::labels(
-            emitter.stream(),
-            &name,
-            invocation.persona.as_deref(),
-        ));
+        let member_emitter = member_emitter(&emitter, &name, invocation, scratch);
         let descendants = descendants_of(&name, &graph);
         let outcome = cron(
             &schedule,
@@ -2181,30 +2441,50 @@ fn run_wave(
 ) -> Vec<(String, Outcome)> {
     let (tx, rx) = mpsc::channel();
     let mut running = 0;
+    // One thread per member — except that the sealed members of one domain
+    // share one, and take their runs on it in wave order: they run one at a
+    // time by design (`crate::sealed::turn_of`), and a shared thread is what
+    // makes *which* of them runs first the wave's order rather than a race for
+    // the domain's turn.
+    let mut threads: Vec<(Option<String>, Vec<&String>)> = Vec::new();
     for name in wave {
-        let Some((invocation, scratch)) = invocations.get(name) else {
+        let Some((_, scratch)) = invocations.get(name) else {
             continue;
         };
-        let member_emitter = emitter.with_labels(member::labels(
-            emitter.stream(),
-            name,
-            invocation.persona.as_deref(),
-        ));
-        let (name, invocation, scratch, tx) = (
-            name.clone(),
-            invocation.clone(),
-            scratch.clone(),
-            tx.clone(),
-        );
+        let domain = crate::sealed::of(scratch).map(|seal| seal.name().to_string());
+        match threads
+            .iter_mut()
+            .find(|(of, _)| domain.is_some() && *of == domain)
+        {
+            Some((_, members)) => members.push(name),
+            None => threads.push((domain, vec![name])),
+        }
+    }
+    for (_, members) in threads {
+        let members: Vec<_> = members
+            .into_iter()
+            .filter_map(|name| {
+                let (invocation, scratch) = invocations.get(name)?;
+                Some((
+                    name.clone(),
+                    invocation.clone(),
+                    scratch.clone(),
+                    member_emitter(emitter, name, invocation, scratch),
+                ))
+            })
+            .collect();
+        running += members.len();
+        let tx = tx.clone();
         let (turns, stop_when_quiet) = (Arc::clone(turns), stop_when_quiet.cloned());
-        running += 1;
         std::thread::spawn(move || {
-            let _turn = turns.take(&name);
-            if stop_when_quiet.is_some_and(|live| live.quiet()) {
-                return;
+            for (name, invocation, scratch, member_emitter) in members {
+                let _turn = turns.take(&name);
+                if stop_when_quiet.as_ref().is_some_and(|live| live.quiet()) {
+                    continue;
+                }
+                let outcome = member::run(&invocation, &member_emitter, bounds, &scratch);
+                let _ = tx.send((name, outcome));
             }
-            let outcome = member::run(&invocation, &member_emitter, bounds, &scratch);
-            let _ = tx.send((name, outcome));
         });
     }
     drop(tx);
@@ -2287,6 +2567,7 @@ fn cron(
             counting_since = restart.announce(
                 emitter,
                 member::as_payload(&crate::event::CronReset {
+                    domain: None,
                     scheduled_note: None,
                     cause: Some(cause),
                 }),
@@ -3904,6 +4185,7 @@ mod tests {
                 describe(&Outcome::Died(crate::member::Death {
                     rule: crate::member::Rule::Activity,
                     payload: crate::event::MemberDied {
+                        domain: None,
                         rule: "activity".into(),
                         cause: crate::event::Cause::Cancelled,
                         detail: String::new(),

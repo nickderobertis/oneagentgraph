@@ -331,6 +331,10 @@ fn the_event_kinds_paragraph_names_exactly_the_event_kind_variants() {
                 && !token.starts_with('-')
                 && !token.ends_with('-')
                 && !ALL_RULES.iter().any(|rule| rule.as_str() == token)
+                // A sealed interrupt's outcomes are the one other kebab-case
+                // set, held to this build by
+                // `the_documented_sealed_members_are_what_this_build_declares`.
+                && token != "no-turn"
         })
         .collect();
 
@@ -374,6 +378,9 @@ fn a_turn_activity_payload_carries_the_documented_call_or_observation() {
     );
 
     let call = TurnActivity {
+        domain: None,
+        chars: None,
+        category: None,
         transcript: None,
         kind: "tool_call".to_string(),
         name: Some("Bash".to_string()),
@@ -511,6 +518,7 @@ fn a_turn_started_payload_names_the_turn_and_what_it_answers() {
     );
 
     let started = TurnStarted {
+        domain: None,
         transcript: None,
         turn: 3,
         role: "assistant".to_string(),
@@ -622,6 +630,8 @@ fn a_turn_message_payload_carries_one_partys_own_words() {
     );
 
     let message = TurnMessage {
+        domain: None,
+        chars: None,
         transcript: None,
         turn: 1,
         role: "assistant".to_string(),
@@ -674,6 +684,7 @@ fn a_turn_completed_payload_carries_one_turns_own_usage() {
     );
 
     let completed = TurnCompleted {
+        domain: None,
         turn: 2,
         role: "user".to_string(),
         usage: Usage {
@@ -798,6 +809,8 @@ fn a_turn_interrupted_payload_names_the_member_and_whether_it_landed() {
     );
 
     let delivered = TurnInterrupted {
+        outcome: None,
+        domain: None,
         member: "worker".to_string(),
         delivered: true,
         input_bytes: 31,
@@ -818,6 +831,8 @@ fn a_turn_interrupted_payload_names_the_member_and_whether_it_landed() {
     );
 
     let refused = TurnInterrupted {
+        outcome: None,
+        domain: None,
         member: "worker".to_string(),
         delivered: false,
         input_bytes: 0,
@@ -1069,7 +1084,9 @@ fn the_documented_continuation_surface_is_the_one_this_build_exports() {
         context_tokens,
         context_tokens_after,
         truncated,
+        domain,
     } = payload.clone();
+    let _: Option<String> = domain;
     let _: (
         String,
         RunId,
@@ -1387,8 +1404,7 @@ fn the_documented_idle_compact_requires_schema_twelve() {
     }
 }
 
-/// The documented graph's `required_skills` is schema 13's — the current one —
-/// and the contract states the field as this build declares it: its type and
+/// The documented graph's `required_skills` is schema 13's, and the contract states the field as this build declares it: its type and
 /// default, its `--set` path, the check its names are held to, the key it
 /// becomes in the effective config, and that a persona cannot set it. The same
 /// document declaring schema 12 is refused by the field's name, and a schema-12
@@ -1396,9 +1412,9 @@ fn the_documented_idle_compact_requires_schema_twelve() {
 #[test]
 fn the_documented_required_skills_require_schema_thirteen() {
     assert_eq!(FIRST_REQUIRED_SKILLS_VERSION, 13);
-    assert_eq!(SCHEMA_VERSION, FIRST_REQUIRED_SKILLS_VERSION);
     let documented = fenced_block("yaml");
-    assert!(documented.starts_with("version: 13\n"), "{documented}");
+    let current = format!("version: {SCHEMA_VERSION}\n");
+    assert!(documented.starts_with(&current), "{documented}");
     let graph: GraphConfig = oneagentgraph::yaml::from_str(&documented).expect("parses");
     let Some(Member::Onejudge(worker)) = graph.members.get("worker") else {
         panic!("the documented worker is two-party")
@@ -1408,7 +1424,7 @@ fn the_documented_required_skills_require_schema_thirteen() {
         oneharness_core::skills::validate_name(name).expect("the example names real skill names");
     }
 
-    let older = documented.replace("version: 13\n", "version: 12\n");
+    let older = documented.replace(&current, "version: 12\n");
     let mut graph: GraphConfig = oneagentgraph::yaml::from_str(&older).expect("parses");
     let err = oneagentgraph::config::validate(&graph)
         .unwrap_err()
@@ -1421,6 +1437,10 @@ fn the_documented_required_skills_require_schema_thirteen() {
         panic!("the documented worker is two-party")
     };
     worker.required_skills.clear();
+    // The one field of the documented graph that postdates schema 13.
+    if let Some(Member::Oneharness(reporter)) = graph.members.get_mut("reporter") {
+        reporter.domain = None;
+    }
     assert_eq!(graph.version, 12);
     oneagentgraph::config::validate(&graph).expect("a schema-12 graph naming none still loads");
 
@@ -1487,7 +1507,9 @@ fn the_documented_conversation_compacted_payload_is_the_one_this_build_publishes
         context_tokens_after,
         reason,
         truncated,
+        domain,
     } = payload.clone();
+    let _: Option<String> = domain;
     // Each field at the type the contract declares it with.
     let _: String = member;
     let _: onejudge::CompactionSide = side;
@@ -1646,6 +1668,8 @@ fn the_documented_note_payloads_are_the_ones_this_build_publishes() {
 
     // An interrupt, which offers nothing, gains no field.
     let interrupt = TurnInterrupted {
+        outcome: None,
+        domain: None,
         member: "worker".to_string(),
         delivered: true,
         input_bytes: 3,
@@ -1776,6 +1800,7 @@ fn a_fallback_advanced_payload_names_the_identity_and_the_classified_reason() {
     );
 
     let advanced = FallbackAdvanced {
+        domain: None,
         identity: "codex".to_string(),
         reason: "quota".to_string(),
         role: None,
@@ -2031,6 +2056,7 @@ fn a_member_died_payload_carries_every_documented_field() {
     }
 
     let exited = MemberDied {
+        domain: None,
         rule: "activity-watchdog".to_string(),
         cause: Cause::Exited,
         detail: "harness failed (quota)".to_string(),
@@ -2086,6 +2112,7 @@ fn a_member_died_payload_carries_every_documented_field() {
     // exit status, no disposition, and no standard error, and says why it died
     // through the two fields that answer for every member instead.
     let in_process = MemberDied {
+        domain: None,
         rule: "provider-failure".to_string(),
         cause: Cause::Quota,
         detail: "provider error (respond): the subscription is exhausted".to_string(),
@@ -2640,6 +2667,7 @@ fn the_documented_graph_round_trips_through_the_config_schema() {
     assert_eq!(
         worker,
         &OnejudgeMember {
+            domain: None,
             base_config: ConfigRef("./onejudge.base.yaml".to_string()),
             persona: Some(ConfigRef("https://example.com/engineer.yaml".to_string())),
             task: None,
@@ -2706,6 +2734,7 @@ fn the_documented_graph_round_trips_through_the_config_schema() {
     assert_eq!(
         reporter,
         &OneharnessMember {
+            domain: Some("acme".to_string()),
             oneharness_config: ConfigRef("./oneharness.toml".to_string()),
             persona: Some(ConfigRef("./reporter.yaml".to_string())),
             task: None,
@@ -3005,6 +3034,7 @@ fn a_pre_turn_context_payload_carries_the_documented_view() {
     }
 
     let captured = PreTurnContext {
+        domain: None,
         label: "queue".to_string(),
         command: vec!["./views/queue-depth".to_string(), "--json".to_string()],
         outcome: PreTurnOutcome::Captured,
@@ -3211,8 +3241,12 @@ fn drop_what_postdates_the_schedule(graph: &mut GraphConfig) {
     graph.personas = None;
     for member in graph.members.values_mut() {
         match member {
-            Member::Oneharness(member) => member.pre_turn.clear(),
+            Member::Oneharness(member) => {
+                member.pre_turn.clear();
+                member.domain = None;
+            }
             Member::Onejudge(member) => {
+                member.domain = None;
                 member.dir = None;
                 member.schedule = None;
                 member.scheduled_notes.clear();
@@ -3496,6 +3530,7 @@ fn a_member_started_payload_describes_its_runner_and_its_deferred_delay() {
     }
 
     let library = MemberStarted {
+        domain: None,
         runner: Runner::Library {
             engine: "onejudge".to_string(),
             config: "/scratch/onejudge.yaml".to_string(),
@@ -3521,6 +3556,7 @@ fn a_member_started_payload_describes_its_runner_and_its_deferred_delay() {
     );
 
     let deferred = MemberStarted {
+        domain: None,
         runner: Runner::Process {
             program: "oneharness".to_string(),
             args: vec![
@@ -3587,6 +3623,7 @@ fn the_documented_task_token_expands_into_a_members_own_task() {
     .expect("a member");
     let scratch = workspace.path().join("scratch");
     let context = oneagentgraph::invoke::Context {
+        domain: None,
         dir: workspace.path(),
         scratch: &scratch,
         graph_dir: Some(workspace.path()),
@@ -4179,4 +4216,281 @@ fn transcript_record_goldens_round_trip_without_content_copies() {
             assert!(actual.get(name).is_none(), "{name}: {actual}");
         }
     }
+}
+
+/// The contract states sealed members as this build declares them: the field
+/// and its gate, the one function that answers a member's domain, that a sealed
+/// member carries command judges, and every sealed payload — each documented
+/// payload is what `sealed::outward` makes of a full one, and reads back
+/// through the type that declares it.
+#[test]
+fn the_documented_sealed_members_are_what_this_build_declares() {
+    use oneagentgraph::config::{member_domain, FIRST_DOMAIN_VERSION};
+    use oneagentgraph::event::InterruptOutcome;
+    use oneagentgraph::sealed::outward;
+
+    assert_eq!(FIRST_DOMAIN_VERSION, 14);
+    assert_eq!(SCHEMA_VERSION, FIRST_DOMAIN_VERSION);
+    let documented = fenced_block("yaml");
+    assert!(documented.starts_with("version: 14\n"), "{documented}");
+    let graph: GraphConfig = oneagentgraph::yaml::from_str(&documented).expect("parses");
+    oneagentgraph::config::validate(&graph).expect("the documented graph validates");
+    assert_eq!(graph.members["reporter"].domain(), Some("acme"));
+    assert_eq!(graph.members["worker"].domain(), None);
+    // The same document declaring the schema before it is refused by the
+    // field's name, once nothing older refuses it first.
+    let mut older: GraphConfig =
+        oneagentgraph::yaml::from_str(&documented.replace("version: 14\n", "version: 13\n"))
+            .expect("parses");
+    let err = oneagentgraph::config::validate(&older)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("`domain`") && err.contains("requires graph schema version 14"),
+        "{err}"
+    );
+    if let Some(Member::Oneharness(reporter)) = older.members.get_mut("reporter") {
+        reporter.domain = None;
+    }
+    oneagentgraph::config::validate(&older).expect("a schema-13 graph naming none still loads");
+    // A name that is not a domain's is refused where the graph is read.
+    let misnamed: GraphConfig =
+        oneagentgraph::yaml::from_str(&documented.replace("domain: acme ", "domain: Acme_1 "))
+            .expect("parses");
+    assert!(oneagentgraph::config::validate(&misnamed)
+        .unwrap_err()
+        .to_string()
+        .contains("is not a domain name"));
+
+    // The declared surface, as the contract spells it.
+    let surface = fenced_block("rust sealed-members");
+    for declared in [
+        "pub domain: Option<String>   // on OnejudgeMember and OneharnessMember; default None",
+        "pub fn member_domain(graph: &GraphConfig, member: &str) -> Result<Option<String>, Error>;",
+        "pub enum InterruptOutcome { Delivered, NoTurn, Failed, Invalid }",
+    ] {
+        assert!(surface.contains(declared), "{declared} is undocumented");
+    }
+    let _: fn(&GraphConfig, &str) -> Result<Option<String>, oneagentgraph::error::Error> =
+        member_domain;
+    assert!(member_domain(&graph, "nobody").is_err());
+    for (outcome, word) in [
+        (InterruptOutcome::Delivered, "delivered"),
+        (InterruptOutcome::NoTurn, "no-turn"),
+        (InterruptOutcome::Failed, "failed"),
+        (InterruptOutcome::Invalid, "invalid"),
+    ] {
+        assert_eq!(serde_json::to_value(outcome).expect("serializes"), word);
+        assert!(CONTRACT.contains(&format!("`{word}`")), "{word}");
+    }
+
+    let bullet = CONTRACT
+        .lines()
+        .find(|line| line.starts_with("- From `version: 14`"))
+        .expect("the contract declares version 14");
+    for stated in [
+        "`domain`",
+        "`--set members.<name>.domain=<name>`",
+        "`oneagentgraph::config::member_domain(&GraphConfig, member) -> Result<Option<String>, Error>`",
+        "`ONEHARNESS_DOMAIN`",
+        "sealed sides differ: worker=acme judge[reviewer]=none",
+        "an llmlint side",
+        "command provider",
+        "A sealed member may carry `kind: command` judges",
+        "anchored to the graph document's directory",
+        "`agentgraph/<member>`",
+        "`Domain::inherited_live`",
+        "`Domain::open_live`",
+        "`LiveArea::child_env()`",
+        "run one at a time",
+        "(schema version 4)",
+    ] {
+        assert!(bullet.contains(stated), "{stated} is undocumented");
+    }
+    assert_eq!(oneagentgraph::control::CONTROL_SCHEMA_VERSION, 4);
+    assert_eq!(oneagentgraph::sealed::SCRATCH_ROOT, "agentgraph");
+    let rule = CONTRACT
+        .lines()
+        .find(|line| {
+            line.starts_with("- **One rule for every outward string of a sealed member.**")
+        })
+        .expect("the contract states the rule");
+    for stated in [
+        "`oneagentgraph::sealed::outward`",
+        "`oneharness_core::domain::shape::event`",
+        "`shape::report`",
+        "`sealed_report`",
+        "No interrupt's words are written outside the domain",
+        "`turn-completed` and `member-heartbeat` say what they always said",
+    ] {
+        assert!(rule.contains(stated), "{stated} is undocumented");
+    }
+    // The schema ids the rule says each payload moved to.
+    for (kind, schema) in oneagentgraph::event::payload_schemas() {
+        let moved = matches!(
+            kind,
+            EventKind::TurnStarted
+                | EventKind::TurnMessage
+                | EventKind::TurnActivity
+                | EventKind::NoteAdmitted
+                | EventKind::NoteWithdrawn
+        );
+        let version = if moved { 3 } else { 2 };
+        assert!(
+            schema.to_string().ends_with(&format!("@{version}")),
+            "{schema}"
+        );
+    }
+
+    // Each documented sealed payload is what the rule makes of a full one.
+    let full = |value: Value| value.as_object().cloned().expect("a mapping");
+    let sealed = |kind: EventKind, payload: Value| {
+        let acme =
+            oneagentgraph::config::DomainName::try_from("acme".to_string()).expect("a domain name");
+        Value::Object(outward(&acme, kind, &full(payload), Vec::new()).0)
+    };
+    let block = |name: &str| -> Value {
+        serde_json::from_str(&fenced_block(&format!("json {name}")))
+            .unwrap_or_else(|err| panic!("{name} is not JSON: {err}"))
+    };
+    let located = serde_json::json!({
+        "history_dir": "/state/oneharness/history", "history_project": "project",
+        "history_session": "session",
+        "history_id": "01a00d0f-c094-7660-b26c-8a53baaf9c3b",
+    });
+    assert_eq!(
+        sealed(
+            EventKind::TurnStarted,
+            serde_json::json!({
+                "turn": 1, "role": "assistant", "instruction": "do the confidential thing",
+                "started_at": "2026-12-08T00:00:00.000Z", "origin": "task",
+                "transcript": located,
+            })
+        ),
+        block("sealed-turn-started")
+    );
+    assert_eq!(
+        sealed(
+            EventKind::TurnActivity,
+            serde_json::json!({
+                "kind": "tool_call", "name": "Bash", "detail": "just check", "output": "ok",
+                "tool_call_id": "t1", "index": 0, "category": "shell", "chars": 21,
+                "transcript": located,
+            })
+        ),
+        block("sealed-turn-activity")
+    );
+    assert_eq!(
+        sealed(
+            EventKind::TurnMessage,
+            serde_json::json!({
+                "turn": 1, "role": "assistant", "text": "what the worker said", "chars": 412,
+            })
+        ),
+        block("sealed-turn-message")
+    );
+    assert_eq!(
+        sealed(
+            EventKind::OneharnessSession,
+            serde_json::json!({
+                "role": "agent", "turn": 1, "identity": "claude-code:cleared",
+                "session_id": "54e7ad34", "history_dir": "/state/oneharness/history",
+                "history_project": "project", "history_session": "session",
+                "history_id": "01a00d0f-c094-7660-b26c-8a53baaf9c3b",
+            })
+        ),
+        block("sealed-oneharness-session")
+    );
+    // A view's label and argv are the graph document's own: put back from
+    // what the graph declares, and never copied out of the payload.
+    let view = full(serde_json::json!({
+        "label": "queue", "command": ["something", "else"],
+        "outcome": "failed", "bytes": 0,
+        "detail": "./views/queue-depth exited 1: the queue is on fire",
+    }));
+    let acme =
+        oneagentgraph::config::DomainName::try_from("acme".to_string()).expect("a domain name");
+    let (mut shaped, _) = outward(&acme, EventKind::PreTurnContext, &view, Vec::new());
+    assert!(shaped.get("label").is_none() && shaped.get("command").is_none());
+    oneagentgraph::sealed::declared_view(
+        &mut shaped,
+        &view,
+        &[(
+            "queue".to_string(),
+            vec!["./views/queue-depth".to_string(), "--json".to_string()],
+        )],
+    );
+    assert_eq!(Value::Object(shaped), block("sealed-pre-turn-context"));
+    assert_eq!(
+        sealed(
+            EventKind::MemberSettled,
+            serde_json::json!({
+                "completed": true,
+                "verdict": [{"criterion": "no-tbd", "kind": "boolean",
+                             "verdict": {"value": true, "reason": "nothing is TBD"}}],
+                "completion_reason": "completed",
+                "report_path": "/state/run/members/worker/report.json",
+                "sealed_report": "acme:onejudge/onejudge-report-18ef75b0cd77dd26-2e83c1-0",
+            })
+        ),
+        block("sealed-member-settled")
+    );
+    assert_eq!(
+        sealed(
+            EventKind::MemberDied,
+            serde_json::json!({
+                "rule": "provider-failure", "cause": "fallback_chain_exhausted",
+                "detail": "claude-code:first [auth], claude-code:second [quota]",
+                "exit_code": 1, "stderr_tail": "401 Unauthorized",
+                "candidates": [
+                    {"identity": "claude-code:first", "failure_kind": "auth",
+                     "detail": "claude-code: not logged in"},
+                    {"identity": "claude-code:second", "failure_kind": "quota",
+                     "detail": "the subscription is exhausted"},
+                ],
+            })
+        ),
+        block("sealed-member-died")
+    );
+    assert_eq!(
+        sealed(
+            EventKind::TurnInterrupted,
+            serde_json::json!({
+                "member": "worker", "delivered": false, "input_bytes": 48, "outcome": "failed",
+                "reason": "`oneharness interrupt` answered nothing; its standard error said: no",
+            })
+        ),
+        block("sealed-turn-interrupted")
+    );
+    // And each reads back, unchanged, through the type that declares it.
+    fn reads_back<T: serde::de::DeserializeOwned + serde::Serialize>(documented: &Value) {
+        let read: T = serde_json::from_value(documented.clone())
+            .unwrap_or_else(|err| panic!("{documented} does not read: {err}"));
+        assert_eq!(
+            &serde_json::to_value(&read).expect("serializes"),
+            documented
+        );
+    }
+    reads_back::<oneagentgraph::event::TurnStarted>(&block("sealed-turn-started"));
+    reads_back::<oneagentgraph::event::TurnActivity>(&block("sealed-turn-activity"));
+    reads_back::<oneagentgraph::event::TurnMessage>(&block("sealed-turn-message"));
+    reads_back::<oneagentgraph::event::OneharnessSession>(&block("sealed-oneharness-session"));
+    reads_back::<oneagentgraph::event::PreTurnContext>(&block("sealed-pre-turn-context"));
+    reads_back::<oneagentgraph::event::MemberDied>(&block("sealed-member-died"));
+    reads_back::<oneagentgraph::event::TurnInterrupted>(&block("sealed-turn-interrupted"));
+    // An unsealed payload carries none of it: no `domain`, and nothing withheld.
+    let unsealed = oneagentgraph::event::TurnMessage {
+        domain: None,
+        chars: None,
+        transcript: None,
+        turn: 1,
+        role: "assistant".into(),
+        text: Some("what the worker said".into()),
+        truncated: false,
+        origin: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&unsealed).expect("serializes"),
+        serde_json::json!({"turn": 1, "role": "assistant", "text": "what the worker said"})
+    );
 }

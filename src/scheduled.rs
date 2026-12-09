@@ -176,6 +176,7 @@ fn run_note_clock(clock: &NoteClock) {
             counting_since = clock.restart.announce(
                 &clock.emitter,
                 as_payload(&CronReset {
+                    domain: None,
                     scheduled_note: Some(id.as_str().to_string()),
                     cause: Some(cause),
                 }),

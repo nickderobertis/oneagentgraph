@@ -517,7 +517,18 @@ test-doubles = []
 # onejudge refuses a spawned `oneharness` CLI below 0.34.0, so the `justfile`
 # pin moved with it. 0.25.1 and 0.26.0, which it crosses, change nothing this
 # crate calls. `tests/e2e/required_skills.rs` drives the key.
-onejudge = { version = "0.27.0", features = ["cli"] }
+# **0.28.0 is what is linked, and it is a compile floor**, moved in lockstep
+# with oneharness-core 0.38.0 below: its published requirement is `^0.38.0`,
+# which 0.27.0's `^0.37.0` excludes. It is the release that honours oneharness
+# confidentiality domains — a conversation whose every side one domain seals
+# runs both sides in that domain's live area, keeps its full report in the
+# domain store, and hands back classification and activity alone — and it
+# publishes what this crate's sealed members are built on: `Report::domain`
+# and `Report::sealed_report`, `SealedRef`, and the refusals of a mixed-domain
+# conversation and of a side that cannot be sealed. From it onejudge refuses a
+# spawned `oneharness` CLI below 0.35.0, so the `justfile` pin moved with it.
+# `tests/e2e/sealed.rs` drives a sealed member of each kind.
+onejudge = { version = "0.28.0", features = ["cli"] }
 # llmlint: ignore-end[changed_behavior_has_e2e]
 # The typed message bus, linked rather than restated — the *generic* core alone.
 # The envelope's shape, the filter grammar, the payload bounds and redaction, the
@@ -742,7 +753,14 @@ schemars = { version = "1", features = ["preserve_order"] }
 # onejudge 0.27.0 above: it publishes `skills::validate_name`, the Agent Skills
 # name rule `src/config.rs` holds a member's `required_skills` to when a graph
 # loads, and it is the core that delivers a required skill into a harness turn.
-oneharness-core = "0.37.0"
+# **0.38.0 is what is linked, and it is a compile floor**, in lockstep with
+# onejudge 0.28.0 above: it publishes confidentiality domains —
+# `io::confidentiality::{Domain, LiveArea, DomainStore, SealedRef}`, which a
+# sealed member's live area and stored report go through (`src/sealed.rs`), and
+# `domain::shape::{event, report}`, its one definition of what a sealed run's
+# outward shape keeps, which `src/harness.rs` shapes a sealed `kind:
+# oneharness` member through rather than restating.
+oneharness-core = "0.38.0"
 clap = { version = "4.6", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps JSON object keys in insertion order, so a re-serialized

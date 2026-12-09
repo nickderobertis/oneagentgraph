@@ -295,7 +295,10 @@ impl Group {
     /// reach, so this refuses rather than proceeding ungrouped.
     pub fn open(scratch: &Path) -> Result<Self, Error> {
         Ok(Self {
-            scratch: scratch.to_path_buf(),
+            // What every process of the group is stamped with: a sealed
+            // member's scratch is inside its domain's live area, and that is
+            // the directory its processes answer for.
+            scratch: crate::sealed::stamp(scratch),
             inner: platform::Group::open(scratch)?,
         })
     }
@@ -2718,7 +2721,7 @@ pub(crate) mod activity_fixture {
 /// exists for.
 #[must_use]
 pub fn work(scratch: &Path) -> Option<Work> {
-    let stamped = stamped_for(&scratch.display().to_string());
+    let stamped = stamped_for(&crate::sealed::stamp(scratch).display().to_string());
     #[cfg(all(
         feature = "test-doubles",
         any(target_os = "linux", target_vendor = "apple")
@@ -2777,7 +2780,9 @@ pub(crate) fn reap_after_cancel(scratch: &Path) -> usize {
 }
 
 fn reap_with(scratch: &Path, asked: Ask) -> usize {
-    let stamp = scratch.display().to_string();
+    // A sealed member's processes are stamped with its scratch inside the
+    // domain's live area, so that is the stamp they are found by.
+    let stamp = crate::sealed::stamp(scratch).display().to_string();
     let owned = stamped_for(&stamp);
     let own = own_identity();
     let targets: Vec<_> = owned

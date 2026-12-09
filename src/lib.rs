@@ -31,6 +31,7 @@ pub mod event;
 pub mod harness;
 pub mod health;
 pub mod history;
+pub mod host;
 pub mod invoke;
 pub mod judge;
 pub mod judge_only;
@@ -43,6 +44,7 @@ pub mod render;
 pub mod resolve;
 pub mod run;
 pub mod scratch;
+pub mod sealed;
 pub mod smoke;
 pub mod sweep;
 // Hidden, and outside the contract's surface: public only so the binary and the

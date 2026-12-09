@@ -85,6 +85,8 @@
 //! | `FAKE_HARNESS_COMPACT=fail` | refuse a `/compact`, reporting a failed compaction |
 //! | `FAKE_HARNESS_COMPACT_HOLD=<path>` | write `<path>.entered` as a `/compact` begins, then block until `<path>` exists — a compaction observably in flight |
 //! | `FAKE_HARNESS_CONVERSATION_LOG=<path>` | append one JSON line per filed turn and compaction: whose, which side, the token resumed and the token it ran under |
+//! | `FAKE_HARNESS_ACCOUNT=api-key\|subscription` | answer the billing handshake a **sealed** turn opens with, as that kind of account — see below |
+//! | `FAKE_HARNESS_CANARY=<token>` | carry `<token>-<site>` in everything this process says: its stderr, a refusal's words, the tool call's input, the tool's output, its reply, and — on the judge side — its reason, its verdict and its assessment |
 //! | `FAKE_HARNESS_WHO=<name>` | the name a filed turn's log line carries — set in a member's oneharness `[env]` so two members' turns read apart |
 //!
 //! The one marked *codex `app-server` only* answers on a third wire shape. A
@@ -116,6 +118,15 @@
 //! only the agent side can be sent. Both of those happened on the onejudge 0.7.0
 //! bump, which asks for a controlled turn on **both** parties — see
 //! [`agents_controlled_turn`], which is the one place that question is asked.
+//!
+//! **A sealed turn's billing handshake is answered** when
+//! `FAKE_HARNESS_ACCOUNT` is set. Under a confidentiality domain that declares
+//! its billing, oneharness sends Claude Code's `initialize` control request
+//! before the prompt and starts the turn only on an account that satisfies the
+//! domain. Set in a cleared variant's own `env`, this double answers it as that
+//! account before anything else it does — a refusal included, because a billing
+//! failure never falls through and a journey about a chain stepping past a
+//! refusal needs the candidate to have been admitted first.
 //!
 //! Keep it deterministic and dependency-free beyond what the crate already
 //! carries: it is spawned as a subprocess, many times per journey.
@@ -338,6 +349,105 @@ fn agents_controlled_turn(prompt: &str, interrupted: Option<&AtomicBool>) -> boo
     interrupted.is_some() && !prompt_frames_the_supervisor(prompt)
 }
 
+/// `<token>-<site>` with a leading space when `FAKE_HARNESS_CANARY` names a
+/// token, and nothing otherwise — so every string this double says can carry a
+/// mark a journey searches every outward surface for, and says exactly what it
+/// always did when no journey asked.
+fn canary(site: &str) -> String {
+    match std::env::var("FAKE_HARNESS_CANARY") {
+        Ok(token) if !token.is_empty() => format!(" {token}-{site}"),
+        _ => String::new(),
+    }
+}
+
+/// The first line of stdin when it was read ahead of the turn and was not the
+/// billing handshake: the turn's own first frame, which [`control_stream`]
+/// takes before it reads on.
+static READ_AHEAD: OnceLock<String> = OnceLock::new();
+
+/// The account a launch was told it is, for a sealed turn's billing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Account {
+    /// An API key: what an `api-key` domain admits.
+    ApiKey,
+    /// A subscription login: what an `api-key` domain refuses.
+    Subscription,
+}
+
+impl Account {
+    /// What `FAKE_HARNESS_ACCOUNT` names: nothing when it is unset, and a
+    /// refusal for a value that is neither account, text or not — a journey
+    /// that misspelled one must not be handed a handshake it did not ask for.
+    fn from_env() -> Result<Option<Self>, String> {
+        match std::env::var("FAKE_HARNESS_ACCOUNT") {
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(std::env::VarError::NotUnicode(raw)) => Err(format!(
+                "FAKE_HARNESS_ACCOUNT must be api-key or subscription, got {raw:?}"
+            )),
+            Ok(named) => match named.as_str() {
+                "api-key" => Ok(Some(Self::ApiKey)),
+                "subscription" => Ok(Some(Self::Subscription)),
+                other => Err(format!(
+                    "FAKE_HARNESS_ACCOUNT must be api-key or subscription, got {other:?}"
+                )),
+            },
+        }
+    }
+
+    /// Where Claude Code says this account's key came from.
+    fn key_source(self) -> &'static str {
+        match self {
+            Self::ApiKey => "ANTHROPIC_API_KEY",
+            Self::Subscription => "none",
+        }
+    }
+
+    /// The account as Claude Code's `initialize` response names it.
+    fn described(self) -> Value {
+        match self {
+            Self::ApiKey => json!({
+                "apiKeySource": self.key_source(), "apiProvider": "firstParty",
+                "tokenSource": "none",
+            }),
+            Self::Subscription => json!({
+                "apiKeySource": self.key_source(), "apiProvider": "firstParty",
+                "tokenSource": "claude.ai",
+            }),
+        }
+    }
+}
+
+/// The account this launch was told it is, read once in `main`.
+static ACCOUNT: OnceLock<Option<Account>> = OnceLock::new();
+
+/// Answer the billing handshake a sealed turn opens with, when this launch was
+/// told which account it is — see the module docs.
+fn answer_billing_handshake(argv: &[String], account: Option<Account>) {
+    let Some(account) = account else {
+        return;
+    };
+    if !controlled(argv) {
+        return;
+    }
+    let mut first = String::new();
+    if std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut first).is_err() {
+        return;
+    }
+    let request = serde_json::from_str::<Value>(&first).unwrap_or_default();
+    if request["type"] != "control_request" || request["request"]["subtype"] != "initialize" {
+        let _ = READ_AHEAD.set(first);
+        return;
+    }
+    emit(&json!({
+        "type": "control_response",
+        "response": {
+            "request_id": request["request_id"],
+            "subtype": "success",
+            "response": {"account": account.described()},
+        },
+    }));
+}
+
 fn main() -> std::process::ExitCode {
     // `args_os`/`vars_os` rather than the Unicode-only iterators: both panic on
     // input this process did not choose, and a double that panics reports itself
@@ -353,6 +463,19 @@ fn main() -> std::process::ExitCode {
     // refusal a turn reads.
     if argv.iter().any(|arg| arg == "--fork-session") {
         return compact(&argv);
+    }
+    let account = match Account::from_env() {
+        Ok(account) => account,
+        Err(why) => {
+            eprintln!("fake-harness: {why}");
+            return exit(2);
+        }
+    };
+    let _ = ACCOUNT.set(account);
+    answer_billing_handshake(&argv, account);
+    let said = canary("stderr");
+    if !said.is_empty() {
+        eprintln!("fake-harness:{said}");
     }
     match Conversation::open(&argv) {
         Ok(conversation) => {
@@ -483,7 +606,7 @@ fn main() -> std::process::ExitCode {
         // before the turn and says so on stderr alone. oneharness classifies
         // that as `auth`, which is a classification a chain steps past.
         Some(Refusal::Auth) => {
-            eprintln!("401 Unauthorized: no credentials");
+            eprintln!("401 Unauthorized: no credentials{}", canary("failure"));
             return exit(REFUSAL_EXIT);
         }
         // A subscription that is out of quota does not say so plainly: it
@@ -770,7 +893,8 @@ fn control_stream(system: &str, argv: &[String], shape: Shape) -> std::process::
     // replaced, and on a worker stream it is read alone, which is exactly what
     // the worker was handed.
     let mut opening: Option<String> = None;
-    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+    let read_ahead = READ_AHEAD.get().cloned().into_iter();
+    for line in read_ahead.chain(std::io::stdin().lock().lines().map_while(Result::ok)) {
         let Ok(frame) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -1011,7 +1135,14 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
         }
     }
     if shape == Shape::Stream {
-        emit(&json!({"type": "system", "subtype": "init", "session_id": session}));
+        let mut init = json!({"type": "system", "subtype": "init", "session_id": session});
+        // The account the turn runs under, as Claude Code's own init event
+        // names it: a sealed turn is held to it for the whole of the turn, not
+        // only at the handshake.
+        if let Some(account) = ACCOUNT.get().copied().flatten() {
+            init["apiKeySource"] = json!(account.key_source());
+        }
+        emit(&init);
     }
     // A turn that is *talking* rather than working: its tree sleeps, so the only
     // evidence it is alive is the words it streams. The pair with `fake:hang`
@@ -1107,9 +1238,8 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
             Vec::new()
         };
         let mut content = narration;
-        content.push(
-            json!({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "just check"}}),
-        );
+        content.push(json!({"type": "tool_use", "id": "t1", "name": "Bash",
+                   "input": {"command": format!("just check{}", canary("tool-input"))}}));
         emit(&json!({
             "type": "assistant", "session_id": session,
             "message": {"id": "m1", "type": "message", "role": "assistant", "content": content},
@@ -1123,7 +1253,7 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
             "type": "user", "session_id": session,
             "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": "t1",
-                 "content": tool_result(prompt)}]},
+                 "content": format!("{}{}", tool_result(prompt), canary("tool-output"))}]},
         }));
         if steers(prompt, "narrate") {
             emit(&json!({
@@ -1622,8 +1752,8 @@ fn answer(prompt: &str) -> Result<String, String> {
         if steers(prompt, "should-fail") {
             return Ok(json!({
                 "completion": false,
-                "message": "verify it before you call it done",
-                "reason": "fake supervisor requires another turn",
+                "message": format!("verify it before you call it done{}", canary("judge-message")),
+                "reason": format!("fake supervisor requires another turn{}", canary("judge-reason")),
             })
             .to_string());
         }
@@ -1645,10 +1775,11 @@ fn answer(prompt: &str) -> Result<String, String> {
                 .to_string());
             }
         }
-        return Ok(
-            json!({"completion": true, "reason": "fake supervisor verified completion"})
-                .to_string(),
-        );
+        return Ok(json!({
+            "completion": true,
+            "reason": format!("fake supervisor verified completion{}", canary("judge-reason")),
+        })
+        .to_string());
     }
     if prompt.contains("role-playing the USER") {
         return Ok("verify it before you call it done".into());
@@ -1656,12 +1787,17 @@ fn answer(prompt: &str) -> Result<String, String> {
     if prompt.contains("Criterion:") {
         return Ok(json!({
             "value": !steers(prompt, "should-fail"),
-            "reason": "fake judge verdict",
+            "reason": format!("fake judge verdict{}", canary("verdict-reason")),
         })
         .to_string());
     }
     if prompt.contains("Assessment request:") {
-        return Ok("None".into());
+        let assessment = canary("assessment");
+        return Ok(if assessment.is_empty() {
+            "None".into()
+        } else {
+            format!("An assessment.{assessment}")
+        });
     }
     // Beside `complete-now` rather than above the judge-shaped branches, and for
     // the same reason they are ordered that way: a judge side's prompt embeds the
@@ -1732,9 +1868,9 @@ fn answer(prompt: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     if steers(prompt, "complete-now") {
-        Ok("done".into())
+        Ok(format!("done{}", canary("reply")))
     } else {
-        Ok("working on it".into())
+        Ok(format!("working on it{}", canary("reply")))
     }
 }
 

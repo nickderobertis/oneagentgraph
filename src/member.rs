@@ -359,7 +359,8 @@ impl Kind {
 /// on: provider throttling, an OOM kill, a watchdog, and a harness that never
 /// started otherwise all reach it as the same dead process, and a rule spelled
 /// two ways is a branch that silently stops matching.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Rule {
     /// The member could not be started at all.
     Unstartable,
@@ -533,7 +534,7 @@ impl Bounds {
 /// call it is dressed up as.
 ///
 /// **A message event resets this clock; a token-level stream does not, because
-/// nothing delivers one here.** Re-read on 2026-11-30 against the two engines
+/// nothing delivers one here.** Re-read on 2026-12-08 against the two engines
 /// this crate links. The stamp is a date rather than a release of this crate on
 /// purpose: it records when the upstream channels were last actually read,
 /// which a version bumped by the release automation would silently claim on
@@ -543,7 +544,7 @@ impl Bounds {
 /// holds each against `Cargo.toml`. It is named in prose rather than linked
 /// because it is a `#[cfg(test)]` item, which rustdoc cannot resolve:
 ///
-/// * `oneharness_core` 0.37.0 delivers a streaming run's events to an
+/// * `oneharness_core` 0.38.0 delivers a streaming run's events to an
 ///   `EventSink` as `ActionEvent`s whose `kind` is `tool_call`, `tool_result`,
 ///   `message` (the agent's own text, in `output`) or `reasoning`; a buffered
 ///   run delivers no event, only each candidate's `run_began`. A `message`
@@ -551,7 +552,7 @@ impl Bounds {
 ///   single-sided member that talks as it works stamps this clock at each item
 ///   it finishes — while one spending ten minutes generating a single reply,
 ///   with no tool call and no finished item in between, still hands it nothing.
-/// * `onejudge` 0.27.0 delivers the worker's same normalized events **live**,
+/// * `onejudge` 0.28.0 delivers the worker's same normalized events **live**,
 ///   from inside `respond_observing`, as `Observation::Action` — a tool event as
 ///   `Observation::Tool` first and then as `Action`, the agent's words as
 ///   `Action` alone — so a two-party member's worker turn stamps this clock at
@@ -568,6 +569,12 @@ impl Bounds {
 ///   run has no worker turn at all: its one supervisor decision is that same
 ///   call and those same deliveries, so its clock is stamped only as the
 ///   decision opens and once it returns.
+/// * **A sealed member stamps this clock exactly as an unsealed one does.** Both
+///   releases deliver a sealed run's events one for one and in order — onejudge
+///   as the outward shape of each observation, `oneharness_core` in full to a
+///   sink this crate shapes before it publishes — so what reaches the stream is
+///   an event per finished item with its content removed, and this rule counts
+///   events, never their text.
 /// * The `alive N ago` an operator-facing view prints is `member-heartbeat`,
 ///   which [`crate::harness`] and [`crate::judge`] emit on their supervisor's
 ///   own timer whatever the member is doing. It is this process saying it is
@@ -848,12 +855,40 @@ fn seconds(
 /// [`crate::invoke::PROCESS_WIDE_HARNESS_ENV`] removed first.
 #[must_use]
 pub fn run(invocation: &Invocation, emitter: &Emitter, bounds: Bounds, scratch: &Path) -> Outcome {
+    // A sealed member whose live area this process opened runs in a process of
+    // its own, started inside that area — see `crate::host`. One this process
+    // inherited its area for runs here, as every unsealed member does, and what
+    // became of it leaves as its classification.
+    // Sealed members of one domain run one at a time — `crate::sealed::turn_of`
+    // says why — so a sealed member waits here for its domain's turn and holds
+    // it for the whole of this run.
+    let turn = crate::sealed::of(scratch).map(|seal| crate::sealed::turn_of(seal.name()));
+    let _turn = turn
+        .as_ref()
+        .map(|turn| turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    if let Some((seal, spec)) = crate::sealed::hosted(scratch) {
+        return seal.outcome(crate::host::run(&seal, &spec, emitter));
+    }
+    // A sealed member's interrupts are answered by the process that runs it,
+    // for as long as it runs: the turn is addressed inside the domain.
+    let desk = crate::sealed::desk(scratch);
+    let outcome = run_here(invocation, emitter, bounds, scratch);
+    drop(desk);
+    match crate::sealed::of(scratch) {
+        Some(seal) => seal.outcome(outcome),
+        None => outcome,
+    }
+}
+
+/// [`run`], in this process.
+fn run_here(invocation: &Invocation, emitter: &Emitter, bounds: Bounds, scratch: &Path) -> Outcome {
     // One place says a member started, whichever runner it has and whether that
     // start is a turn beginning now or a deferred one announced ahead of time —
     // see `crate::run`, which publishes the deferred case from the same type.
     emitter.emit(
         EventKind::MemberStarted,
         started_payload(&MemberStarted {
+            domain: None,
             runner: runner(&invocation.launch),
             start_after: None,
             truncated: false,
@@ -901,6 +936,7 @@ pub(crate) fn started_payload(started: &MemberStarted) -> Map<String, Value> {
 pub(crate) fn unstartable(reason: &str) -> MemberDied {
     let (detail, truncated) = bound_text(reason);
     MemberDied {
+        domain: None,
         rule: Rule::Unstartable.as_str().into(),
         cause: Cause::Spawn,
         detail,
@@ -960,6 +996,9 @@ pub(crate) fn activity(
     // the last of a tool's output, not its startup chatter.
     let bounded = output.map(bound_text);
     TurnActivity {
+        domain: None,
+        chars: None,
+        category: None,
         transcript: None,
         kind: kind.to_string(),
         name: name.map(str::to_string),
@@ -999,6 +1038,8 @@ pub const REPORT_FILE: &str = "report.json";
 /// where the report went, or that it could not be stored.
 pub(crate) fn finished(document: &Value, scratch: &Path) -> String {
     let path = scratch.join(REPORT_FILE);
+    let sealed = crate::sealed::of(scratch).map(|_| crate::sealed::report(document));
+    let document = sealed.as_ref().unwrap_or(document);
     let rendered = serde_json::to_string(document).unwrap_or_default();
     match std::fs::write(&path, rendered) {
         Ok(()) => format!(
@@ -1052,6 +1093,10 @@ pub(crate) fn settle_report_judged(
     scratch: &Path,
     bar: Option<&crate::judge_only::BarFingerprint>,
 ) -> Outcome {
+    // What is stored under the run's state directory for a sealed member is its
+    // report's outward shape and nothing this crate added to it.
+    let sealed = crate::sealed::of(scratch).map(|_| crate::sealed::report(document));
+    let document = sealed.as_ref().unwrap_or(document);
     let rendered = serde_json::to_string(document).unwrap_or_default();
     let path = scratch.join(REPORT_FILE);
     // Best-effort: a member that settled is settled, and losing the stored copy
@@ -1088,6 +1133,15 @@ pub(crate) fn settle_report_judged(
             "bar_fingerprint".into(),
             Value::String(bar.as_str().to_string()),
         );
+    }
+    // A sealed member's report is its outward shape, and names the full one in
+    // its domain's store; an unsealed report carries no such reference, and its
+    // settle is exactly what it always was.
+    if let Some(kept) = document
+        .get("sealed_report")
+        .filter(|kept| kept.is_string())
+    {
+        fields.insert("sealed_report".into(), kept.clone());
     }
     emitter.emit_with(
         EventKind::MemberSettled,
@@ -1494,6 +1548,7 @@ mod tests {
         // working directory of its own, and claiming one would name a thing that
         // is not true — the directory it *works* in is `worktree`.
         let harness = MemberStarted {
+            domain: None,
             runner: runner(&Launch::Harness(Box::new(crate::invoke::HarnessLaunch {
                 config: std::path::PathBuf::from("/scratch/oneharness.toml"),
                 worktree: std::path::PathBuf::from("/work"),
@@ -1518,6 +1573,7 @@ mod tests {
         );
 
         let judge = started_payload(&MemberStarted {
+            domain: None,
             runner: runner(&Launch::Judge(Box::new(crate::invoke::JudgeLaunch {
                 config: std::path::PathBuf::from("/scratch/onejudge.yaml"),
                 task: "do the thing".into(),
