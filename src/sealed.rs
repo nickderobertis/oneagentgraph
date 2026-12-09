@@ -140,6 +140,10 @@ fn own_config(
         }))
 }
 
+/// One side's own configuration and the domain it names, or why it could not
+/// be read.
+type SideRead = Result<(FileConfig, Option<DomainName>), String>;
+
 /// What one member resolved to: its domain, and the declaration that domain is
 /// opened from.
 pub(crate) struct Resolved {
@@ -183,7 +187,7 @@ pub(crate) fn resolve(
     // whose domain cannot be read is not one member in one domain.
     // Each side as its configuration and the domain that configuration names —
     // a name that is not a domain's is a refusal, never an absent domain.
-    let mut read: Vec<(String, Result<(FileConfig, Option<DomainName>), String>)> = Vec::new();
+    let mut read: Vec<(String, SideRead)> = Vec::new();
     for side in sides(member) {
         let config = match own_config(side.config, graph_dir, resolver) {
             Ok(config) => {
@@ -578,9 +582,22 @@ impl Seal {
                 let shaped = full.as_object().map(|payload| {
                     outward(self.name(), EventKind::MemberDied, payload, Vec::new()).0
                 });
+                // Fail closed: a death whose outward shape does not read back
+                // as a death is published as its rule alone, never as the
+                // payload it was shaped from.
                 let payload = shaped
                     .and_then(|shaped| serde_json::from_value(Value::Object(shaped)).ok())
-                    .unwrap_or(death.payload);
+                    .unwrap_or_else(|| crate::event::MemberDied {
+                        domain: Some(self.name().to_string()),
+                        rule: death.rule.as_str().to_string(),
+                        cause: crate::event::Cause::Unclassified,
+                        detail: String::new(),
+                        truncated: false,
+                        exit_code: None,
+                        disposition: None,
+                        stderr_tail: None,
+                        candidates: Vec::new(),
+                    });
                 Outcome::Died(Death {
                     rule: death.rule,
                     payload,
@@ -1106,10 +1123,13 @@ pub fn outward(
                         // Each held to what a classification can be, as every
                         // kept field is: an identity or a kind, or nothing.
                         let kept =
-                            |key: &str| candidate.get(key).and_then(held).unwrap_or(Value::Null);
+                            |key: &str| candidate.get(key).and_then(held).filter(Value::is_string);
                         serde_json::json!({
-                            "identity": kept("identity"),
-                            "failure_kind": kept("failure_kind"),
+                            // An identity is text or it is nothing: an empty
+                            // one keeps the entry a candidate's, so the death
+                            // still reads back as one.
+                            "identity": kept("identity").unwrap_or_else(empty),
+                            "failure_kind": kept("failure_kind").unwrap_or(Value::Null),
                             "detail": "",
                         })
                     })
@@ -1469,8 +1489,11 @@ mod tests {
         let (shaped, _) = outward(&acme(), EventKind::MemberDied, &died, Vec::new());
         assert_eq!(
             shaped["candidates"],
-            serde_json::json!([{"identity": null, "failure_kind": null, "detail": ""}])
+            serde_json::json!([{"identity": "", "failure_kind": null, "detail": ""}])
         );
+        // Shaped that way, the death still reads back as one.
+        let _: crate::event::MemberDied =
+            serde_json::from_value(Value::Object(shaped)).expect("a death reads back");
         let judged = map(serde_json::json!({
             "member": "worker", "verdict": "fail",
             "findings": [{"source": "judge", "judge": "qzplanted words", "smuggled": "x",
