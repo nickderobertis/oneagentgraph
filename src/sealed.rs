@@ -976,7 +976,12 @@ pub fn outward(
             ],
         ),
         EventKind::JudgeVerdict => {
-            let mut shaped = only(payload, &["member", "bar_fingerprint", "verdict"]);
+            let mut shaped = only(payload, &["member", "bar_fingerprint"]);
+            // The verdict is one of three words; held to a token so nothing
+            // else can ride the field.
+            if let Some(verdict) = payload.get("verdict").and_then(Value::as_str) {
+                shaped.insert("verdict".into(), Value::String(token(verdict)));
+            }
             let findings: Vec<Value> = payload
                 .get("findings")
                 .and_then(Value::as_array)

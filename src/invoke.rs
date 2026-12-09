@@ -2303,6 +2303,138 @@ mod tests {
         )
     }
 
+    /// A sealed member's composed provider: every harness side runs through the
+    /// linked engine (no `bin`), each side's resolved config names the domain,
+    /// a command judge is the entry it always was with a relative program
+    /// anchored to the graph document's directory — and a bare name or an
+    /// absolute path left as written.
+    #[test]
+    fn a_sealed_member_composes_in_process_sides_that_name_its_domain() {
+        let dir = workspace();
+        let scratch = dir.path().join("scratch");
+        let agent: AgentSide =
+            crate::yaml::from_str("oneharness_config: ./oneharness.toml\n").expect("a side");
+        let sealed = Context {
+            domain: Some("acme"),
+            ..context(dir.path(), &scratch)
+        };
+        let compose_sealed = |document: &str| {
+            let member = member(document);
+            provider_block(
+                &member.judge,
+                &member.judge_settings,
+                &agent,
+                &sealed,
+                &mut Resolver::new(),
+            )
+            .expect("a provider")
+        };
+        let block = compose_sealed(concat!(
+            "judge:\n",
+            "  - {oneharness_config: ./oneharness.toml, label: reviewer}\n",
+            "  - {command: [./checks/scan, --strict], label: scan}\n",
+            "  - {command: [scan-on-path]}\n",
+            "  - {command: [/opt/scan]}\n",
+        ));
+        assert_eq!(block["kind"], "split");
+        assert!(block["skill"].get("bin").is_none(), "{block}");
+        assert_eq!(block["judges"][0]["kind"], "oneharness");
+        assert!(block["judges"][0].get("bin").is_none(), "{block}");
+        assert_eq!(
+            block["judges"][1],
+            serde_json::json!({
+                "kind": "command",
+                "command": [dir.path().join("checks/scan").display().to_string(), "--strict"],
+                "label": "scan",
+            })
+        );
+        assert_eq!(
+            block["judges"][2]["command"],
+            serde_json::json!(["scan-on-path"])
+        );
+        assert_eq!(
+            block["judges"][3]["command"],
+            serde_json::json!(["/opt/scan"])
+        );
+        let stamped =
+            std::fs::read_to_string(scratch.join("judge-reviewer.toml")).expect("a config");
+        assert!(stamped.contains("domain = \"acme\""), "{stamped}");
+        refuse_unsealable(&block, "acme").expect("a harness judge and command judges seal");
+
+        // One harness judge alone is the single block, and it names no `bin`.
+        let single = compose_sealed("judge: {oneharness_config: ./oneharness.toml}\n");
+        assert_eq!(single["kind"], "oneharness");
+        assert!(single.get("bin").is_none(), "{single}");
+        refuse_unsealable(&single, "acme").expect("a single harness judge seals");
+
+        // An unsealed member composes exactly what it always did.
+        let unsealed = compose(
+            dir.path(),
+            &scratch,
+            "judge: [{command: [./checks/scan]}]\n",
+        )
+        .expect("a provider");
+        assert_eq!(
+            unsealed["judges"][0]["command"],
+            serde_json::json!(["./checks/scan"])
+        );
+        assert_eq!(unsealed["skill"]["bin"], "oneharness");
+    }
+
+    /// The composed provider of a sealed member is refused when its **worker**
+    /// is a command provider, or a judge is an llmlint side — onejudge's own
+    /// rule, read off the block.
+    ///
+    /// The graph schema spells no command worker — `agent:` takes an
+    /// `oneharness_config` and nothing else, and the worker this module
+    /// composes is always `kind: oneharness` — so no graph reaches the first
+    /// refusal today. This is what proves it would be refused if one did: the
+    /// block is built by hand, in both shapes a worker takes.
+    #[test]
+    fn a_sealed_members_command_worker_and_llmlint_judge_are_refused() {
+        for provider in [
+            serde_json::json!({"kind": "command", "command": ["my-agent"]}),
+            serde_json::json!({
+                "kind": "split",
+                "skill": {"kind": "command", "command": ["my-agent"]},
+                "judges": [{"kind": "oneharness", "judge_config": "judge.toml"}],
+            }),
+        ] {
+            let err = refuse_unsealable(&provider, "acme")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("\"acme\"") && err.contains("refuses command side worker"),
+                "{err}"
+            );
+        }
+        let err = refuse_unsealable(
+            &serde_json::json!({
+                "kind": "split",
+                "skill": {"kind": "oneharness"},
+                "judges": [
+                    {"kind": "command", "command": ["scan"]},
+                    {"kind": "llmlint", "label": "lint"},
+                ],
+            }),
+            "acme",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("refuses llmlint side lint"), "{err}");
+        let unlabelled = refuse_unsealable(
+            &serde_json::json!({
+                "kind": "split",
+                "skill": {"kind": "oneharness"},
+                "judges": [{"kind": "llmlint"}],
+            }),
+            "acme",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(unlabelled.contains("llmlint side entry 1"), "{unlabelled}");
+    }
+
     /// A single harness judge — spelled as the mapping every graph wrote before
     /// a member could carry a list, or as a list of that one side — composes
     /// one `kind: oneharness` block with both stamped side configs.

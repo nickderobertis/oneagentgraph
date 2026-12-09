@@ -1342,3 +1342,39 @@ fn a_hosted_sealed_member_refuses_the_clocks_only_an_inherited_area_can_keep() {
     }
     assert_eq!(run.stdout, "");
 }
+
+/// Sealed members of one domain run one at a time, so a background paced sealed
+/// conversation beside a foreground sealed member of that domain — which would
+/// then never start — is refused at validation, naming both.
+#[test]
+fn a_background_paced_sealed_conversation_beside_a_sealed_sibling_is_refused() {
+    let sandbox = Sandbox::new();
+    sandbox.profile("open.toml", None, "paced", &[("cleared", &[])]);
+    sandbox.workspace.graph(&format!(
+        concat!(
+            "version: 14\nname: sealed-scope\n",
+            "members:\n",
+            "  monitor:\n    kind: onejudge\n    domain: {domain}\n",
+            "    base_config: ./base.yaml\n",
+            "    agent:\n      oneharness_config: ./open.toml\n",
+            "    judge:\n      oneharness_config: ./open.toml\n",
+            "    mode: bypass\n",
+            "    schedule: {{every: 60, start_after: 0}}\n",
+            "  worker:\n    kind: oneharness\n    domain: {domain}\n",
+            "    oneharness_config: ./open.toml\n",
+        ),
+        domain = DOMAIN,
+    ));
+    let run = sandbox.run(&["validate", "./graph.yaml"]);
+    run.expect_code(2);
+    for needle in ["\"monitor\"", "\"worker\"", "one at a time"] {
+        assert!(run.stderr.contains(needle), "{needle}: {}", run.stderr);
+    }
+    // The same pair in different domains, or with the conversation foreground,
+    // is a graph that runs.
+    let graph = sandbox.workspace.read("graph.yaml");
+    sandbox
+        .workspace
+        .graph(&graph.replace("    schedule: {every: 60, start_after: 0}\n", ""));
+    sandbox.run(&["validate", "./graph.yaml"]).expect_code(0);
+}
