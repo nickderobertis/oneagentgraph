@@ -918,6 +918,14 @@ impl Drop for Desk {
     }
 }
 
+/// The request `raw` files, when it reads as one of the shape this build
+/// writes; `None` for anything else.
+fn filed_request(raw: &str) -> Option<Request> {
+    serde_json::from_str::<Request>(raw)
+        .ok()
+        .filter(|request| request.schema_version == DESK_SCHEMA_VERSION)
+}
+
 /// Answer every request filed at `desk` that has no answer yet.
 fn serve_filed(desk: &Path, seal: &crate::sealed::Seal, bin: &str) {
     let Ok(entries) = std::fs::read_dir(desk) else {
@@ -932,11 +940,16 @@ fn serve_filed(desk: &Path, seal: &crate::sealed::Seal, bin: &str) {
             continue;
         };
         let _ = std::fs::remove_file(entry.path());
-        let outcome = match serde_json::from_str::<Request>(&raw) {
-            Ok(request) if request.schema_version == DESK_SCHEMA_VERSION => {
-                deliver_sealed(seal, bin, request.input.as_ref())
-            }
-            _ => crate::event::InterruptOutcome::Invalid,
+        // Only this build's own `interrupt` verb files a request here, so one
+        // that does not read is one no supported interface writes: a file forged
+        // into the run's private desk, or one another build left. A journey
+        // would have to forge that file to stage it, so the reading is held by
+        // `tests::a_request_this_build_did_not_write_is_none` instead, and what
+        // it decides is the safe direction — nothing is delivered, and the
+        // answer is the classification `invalid`.
+        let outcome = match filed_request(&raw) {
+            Some(request) => deliver_sealed(seal, bin, request.input.as_ref()),
+            None => crate::event::InterruptOutcome::Invalid,
         };
         let response = Response {
             schema_version: DESK_SCHEMA_VERSION,
@@ -1369,6 +1382,26 @@ mod tests {
             .expect("the desk")
             .flatten()
             .all(|entry| !entry.path().to_string_lossy().ends_with(".request.json")));
+    }
+
+    /// A request reads only as the shape this build writes: words, a request of
+    /// another schema version, and one carrying a field this build does not
+    /// write are each no request, while the build's own request reads back.
+    #[test]
+    fn a_request_this_build_did_not_write_is_none() {
+        let own = Request {
+            schema_version: DESK_SCHEMA_VERSION,
+            input: None,
+        };
+        let written = serde_json::to_string(&own).expect("serializes");
+        assert_eq!(filed_request(&written), Some(own));
+        for raw in [
+            "look again",
+            "{\"schema_version\":99}",
+            "{\"schema_version\":1,\"text\":\"look again\"}",
+        ] {
+            assert_eq!(filed_request(raw), None, "{raw}");
+        }
     }
 
     #[test]
