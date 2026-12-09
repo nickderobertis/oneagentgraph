@@ -60,7 +60,7 @@ example declares is not a second source: `tests/contract.rs`'s
 `the_readme_graph_uses_the_current_schema_version` holds this line to
 `config::SCHEMA_VERSION`, so the example cannot drift from the schema. -->
 ```yaml
-version: 13
+version: 14
 name: node-scope
 members:
   worker:
@@ -114,6 +114,17 @@ report. The field is empty by default and needs graph schema `version: 13`;
 list in place of the graph's. A misnamed skill is refused when the graph loads,
 one the worktree lacks before the worker's first turn, and a persona cannot set
 the field: it belongs to a member's job, not to a role.
+
+A member of either kind may be **sealed** in a oneharness confidentiality
+domain: `domain: <name>` on the member, or `--set members.<name>.domain=<name>`
+for one run (graph schema `version: 14`). Every harness side of a sealed member
+runs in that domain's live area on its cleared harness variants, and everything
+oneagentgraph publishes for it — events, the run record, its stored report, its
+own stderr, `interrupt`'s output — carries classification and activity only:
+that a tool ran and how many characters it took, never what it said. The full
+text is kept, encrypted, in the domain's store. `validate` refuses a member it
+cannot hold to one domain, and a sealed member beside an llmlint judge;
+[`docs/contract.md`](docs/contract.md) states the payloads.
 
 A two-party member's `judge:` is a list of sides judged as one panel — a
 harness reviewer, an `llmlint` run over the worker's tree, and a repository's

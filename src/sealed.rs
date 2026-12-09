@@ -780,7 +780,7 @@ pub(crate) fn token(text: &str) -> String {
 /// output, a candidate's own words and every path do not. Exhaustive over
 /// [`EventKind`], so a kind added to the vocabulary fails this build until it
 /// is decided.
-pub(crate) fn outward(
+pub fn outward(
     domain: &str,
     kind: EventKind,
     payload: &Map<String, Value>,

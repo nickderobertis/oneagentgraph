@@ -1349,23 +1349,6 @@ pub fn validate(graph: &GraphConfig) -> Result<(), crate::error::Error> {
         }
     }
     for (name, member) in &graph.members {
-        // Gated the way every field above is, and for the one reason that
-        // matters most here: an older document naming `domain` must never be
-        // run unsealed by a reading that skipped the key.
-        if let Some(domain) = member.domain() {
-            if graph.version < FIRST_DOMAIN_VERSION {
-                return Err(Error::InvalidConfig(format!(
-                    "member {name:?} uses `domain`, which requires graph schema version \
-                     {FIRST_DOMAIN_VERSION}"
-                )));
-            }
-            if !is_domain_name(domain) {
-                return Err(Error::InvalidConfig(format!(
-                    "member {name:?}: `domain` {domain:?} is not a domain name — one is lowercase \
-                     letters, digits and hyphens"
-                )));
-            }
-        }
         if graph.version == 1
             && matches!(member, Member::Onejudge(member) if !member.deps.is_empty())
         {
@@ -1491,6 +1474,27 @@ pub fn validate(graph: &GraphConfig) -> Result<(), crate::error::Error> {
                 if let Some(schedule) = &member.schedule {
                     schedule_spans(name, schedule, graph.version)?;
                 }
+            }
+        }
+    }
+    // A member's `domain`, gated the way every field above is, and last: a
+    // document declaring an older schema is refused by the oldest field it
+    // predates, as it always was, and by this one when nothing older refuses
+    // it — an older document naming `domain` must never be run unsealed by a
+    // reading that skipped the key.
+    for (name, member) in &graph.members {
+        if let Some(domain) = member.domain() {
+            if graph.version < FIRST_DOMAIN_VERSION {
+                return Err(Error::InvalidConfig(format!(
+                    "member {name:?} uses `domain`, which requires graph schema version \
+                     {FIRST_DOMAIN_VERSION}"
+                )));
+            }
+            if !is_domain_name(domain) {
+                return Err(Error::InvalidConfig(format!(
+                    "member {name:?}: `domain` {domain:?} is not a domain name — one is lowercase \
+                     letters, digits and hyphens"
+                )));
             }
         }
     }
