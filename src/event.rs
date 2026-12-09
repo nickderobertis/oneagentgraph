@@ -1913,6 +1913,42 @@ payload_messages! {
     JudgeVerdict => JudgeVerdict, "judge-verdict", 2;
 }
 
+/// Whether `payload` reads as the payload type `kind` declares — the check a
+/// payload that arrived from another process is held to before this one
+/// publishes it. The kinds that declare no type of their own (`member-settled`,
+/// `member-heartbeat`, and the graph's two) are answered for by the outward
+/// rule alone.
+#[must_use]
+pub fn payload_reads(kind: EventKind, payload: &Map<String, Value>) -> bool {
+    fn reads<T: serde::de::DeserializeOwned>(payload: &Map<String, Value>) -> bool {
+        serde_json::from_value::<T>(Value::Object(payload.clone())).is_ok()
+    }
+    match kind {
+        EventKind::MemberStarted => reads::<MemberStarted>(payload),
+        EventKind::PreTurnContext => reads::<PreTurnContext>(payload),
+        EventKind::TurnStarted => reads::<TurnStarted>(payload),
+        EventKind::TurnActivity => reads::<TurnActivity>(payload),
+        EventKind::TurnMessage => reads::<TurnMessage>(payload),
+        EventKind::TurnCompleted => reads::<TurnCompleted>(payload),
+        EventKind::JudgeDecided => reads::<JudgeDecided>(payload),
+        EventKind::TurnInterrupted => reads::<TurnInterrupted>(payload),
+        EventKind::NoteAdmitted => reads::<NoteAdmitted>(payload),
+        EventKind::NoteWithdrawn => reads::<NoteWithdrawn>(payload),
+        EventKind::CronFired => reads::<CronFired>(payload),
+        EventKind::CronReset => reads::<CronReset>(payload),
+        EventKind::FallbackAdvanced => reads::<FallbackAdvanced>(payload),
+        EventKind::OneharnessSession => reads::<OneharnessSession>(payload),
+        EventKind::MemberDied => reads::<MemberDied>(payload),
+        EventKind::ConversationContinued => reads::<ConversationContinued>(payload),
+        EventKind::ConversationCompacted => reads::<ConversationCompacted>(payload),
+        EventKind::JudgeVerdict => reads::<JudgeVerdict>(payload),
+        EventKind::MemberSettled
+        | EventKind::MemberHeartbeat
+        | EventKind::GraphStarted
+        | EventKind::GraphSettled => true,
+    }
+}
+
 /// Stamps this process's events and writes them where the run said, through the
 /// bus's own emitter.
 ///

@@ -1729,12 +1729,94 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
             "chars": canary("host-envelope").chars().count(), "domain": DOMAIN,
         })
     );
-    for run in [&unstarted, &ended] {
+    // A process a signal ends: the death names the signal's disposition.
+    let killed = sandbox.script("killed-host.sh", "kill -9 $$\n");
+    let signalled = hosted_by(&killed.display().to_string());
+    signalled.expect_code(1);
+    let died = &of(&signalled, "solo", "member-died")[0]["payload"];
+    assert_eq!(
+        died,
+        &serde_json::json!({
+            "rule": "signalled", "cause": "signaled", "disposition": "signaled",
+            "detail": "", "domain": DOMAIN,
+        })
+    );
+    for run in [&unstarted, &ended, &signalled] {
         for surface in [&run.stdout, &run.stderr] {
             assert!(!surface.contains(CANARY), "{surface}");
         }
     }
     assert!(!sandbox.state_text().contains(CANARY));
+}
+
+/// A hosted sealed conversation that reaches its turn cap without completing
+/// crosses the process boundary as the incomplete settle it is: the graph
+/// records it incomplete and exits 1.
+#[test]
+fn a_hosted_sealed_conversation_that_never_completes_settles_incomplete() {
+    let sandbox = Sandbox::new();
+    sandbox.profile("open.toml", None, "incomplete", &[("cleared", &[])]);
+    sandbox.workspace.graph(&two_party(
+        14,
+        Some(DOMAIN),
+        "open.toml",
+        "      oneharness_config: ./open.toml\n",
+    ));
+    let dir = sandbox.workspace.dir().display().to_string();
+    let run = sandbox.run(&[
+        "run",
+        "./graph.yaml",
+        "--task",
+        "fake:should-fail",
+        "--dir",
+        &dir,
+    ]);
+    run.expect_code(1);
+    let settled = of(&run, "two", "member-settled");
+    assert_eq!(settled.len(), 1, "{:?}", run.kinds());
+    assert_eq!(settled[0]["payload"]["completed"], false);
+    assert_eq!(settled[0]["payload"]["domain"], DOMAIN);
+    assert_eq!(sandbox.workspace.record()["members"]["two"], "incomplete");
+}
+
+/// A profile served over https seals its member exactly as one on disk does:
+/// its `domain` is read from the document it was served as, so a worker sealed
+/// by it beside an unsealed judge is refused naming both.
+#[test]
+fn a_profile_served_over_https_seals_its_member_like_one_on_disk() {
+    use crate::origin::{Origin, Trust};
+    let sandbox = Sandbox::new();
+    sandbox.profile("open.toml", None, "remote", &[("cleared", &[])]);
+    let served =
+        format!("domain = {DOMAIN:?}\nrun_mode = \"fallback\"\nharnesses = [\"claude-code\"]\n");
+    let origin = Origin::start(
+        vec![("/sealed.toml".to_string(), served.into_bytes())],
+        Trust::Trusted,
+    );
+    let url = origin.url("/sealed.toml");
+    sandbox.workspace.graph(
+        &two_party(
+            14,
+            None,
+            "open.toml",
+            "      oneharness_config: ./open.toml\n      label: reviewer\n",
+        )
+        .replace("./open.toml\n    judge", &format!("{url}\n    judge")),
+    );
+    let mut env = sandbox.env();
+    env.push(("SSL_CERT_FILE", origin.ca_file().display().to_string()));
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let run = sandbox
+        .workspace
+        .run_with(&["validate", "./graph.yaml"], &env);
+    run.expect_code(2);
+    for needle in [
+        "sealed sides differ",
+        &format!("worker={DOMAIN}"),
+        "judge[reviewer]=none",
+    ] {
+        assert!(run.stderr.contains(needle), "{needle}: {}", run.stderr);
+    }
 }
 
 /// A run that continues an earlier one starts a sealed conversation fresh: its

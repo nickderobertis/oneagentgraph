@@ -291,8 +291,8 @@ pub(crate) fn run(seal: &Seal, spec: &Spec, emitter: &Emitter) -> Outcome {
 /// What a child prints is input like any other. A line is published only when
 /// it reads as an envelope of the stack's shape, names a kind this build
 /// publishes for a **member** — the graph's own two kinds are the parent's to
-/// say, never a member's — and is labelled for the member this process was
-/// started for. Anything else is dropped. What survives is then held to
+/// say, never a member's — is labelled for the member this process was started
+/// for, and carries a payload that reads as the type its kind declares. Anything else is dropped. What survives is then held to
 /// [`crate::sealed::outward`] by the emitter it is published through, which
 /// keeps only the fields that kind names.
 fn relay(line: &str, member: &str, emitter: &Emitter) {
@@ -304,6 +304,7 @@ fn relay(line: &str, member: &str, emitter: &Emitter) {
     };
     if matches!(kind, EventKind::GraphStarted | EventKind::GraphSettled)
         || envelope.labels.member.as_deref() != Some(member)
+        || !crate::event::payload_reads(kind, &envelope.payload)
     {
         return;
     }
@@ -392,6 +393,14 @@ mod tests {
         labelled("two").emit(EventKind::MemberHeartbeat, serde_json::Map::new());
         labelled("other").emit(EventKind::MemberHeartbeat, serde_json::Map::new());
         labelled("two").emit(EventKind::GraphSettled, serde_json::Map::new());
+        // A turn's opening whose turn is no number reads as no opening at all.
+        labelled("two").emit(
+            EventKind::TurnStarted,
+            serde_json::json!({"turn": "invalid", "role": "assistant", "started_at": "t"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
         let lines = String::from_utf8(child.0.lock().expect("recorder").clone()).expect("utf-8");
 
         let parent = Recorder::default();
