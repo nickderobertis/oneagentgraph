@@ -1184,9 +1184,6 @@ pub struct TurnInterrupted {
     pub party: Option<crate::note::Party>,
 }
 
-/// How a conversation accepted one note: onejudge's [`crate::note::Accepted`],
-/// by the word a consumer branches on.
-///
 /// What became of one interrupt of a sealed member: the whole of what its
 /// `turn-interrupted` says, because the words a refusal or a failure carries
 /// can quote a child's output and so stay in the domain.
@@ -1203,6 +1200,9 @@ pub enum InterruptOutcome {
     Invalid,
 }
 
+/// How a conversation accepted one note: onejudge's [`crate::note::Accepted`],
+/// by the word a consumer branches on.
+///
 /// Its own closed set rather than onejudge's type on the wire, because the event
 /// carries the party beside it rather than inside it, and a consumer reading
 /// `accepted` needs one string to compare.

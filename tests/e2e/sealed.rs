@@ -2108,3 +2108,34 @@ fn a_sealed_member_asked_to_finish_keeps_its_report_as_its_outward_shape() {
     // The turn it let close is in the domain, in full.
     assert!(sandbox.stored().contains(&canary("stall-reply")));
 }
+
+/// An interrupt from a process that cannot find the member's domain declared —
+/// so has nowhere inside the domain to put the redirection — fails as a
+/// classification, files nothing, and writes the redirection's words nowhere.
+#[test]
+fn an_interrupt_that_cannot_store_its_redirection_fails_and_writes_it_nowhere() {
+    let sandbox = Sandbox::new();
+    let (child, run_id, release) = held_single(&sandbox, &[]);
+    let redirect = canary("unstored-redirection");
+    // The same home, without the user-level file that declares the domains.
+    let home = sandbox.workspace.at("home").display().to_string();
+    let config = sandbox.workspace.at("home/.config").display().to_string();
+    let interrupt = sandbox.workspace.run_with(
+        &["interrupt", &run_id, "solo", "--input", &redirect],
+        &[("HOME", &home), ("XDG_CONFIG_HOME", &config)],
+    );
+    interrupt.expect_code(1);
+    let payload = &interrupt.of_kind("turn-interrupted")[0]["payload"];
+    assert_eq!(payload["outcome"], "failed", "{payload}");
+    assert_eq!(payload["reason"], "", "{payload}");
+    assert_eq!(payload["domain"], DOMAIN, "{payload}");
+    for surface in [&interrupt.stdout, &interrupt.stderr, &sandbox.state_text()] {
+        assert!(!surface.contains(CANARY), "{surface}");
+    }
+    std::fs::write(&release, "go").expect("release");
+    let output = child.wait_with_output().expect("the run finishes");
+    assert_eq!(output.status.code(), Some(0));
+    // Never delivered, and never stored: the turn ran on as it was.
+    assert!(!sandbox.stored().contains(&redirect));
+    assert!(!sandbox.state_text().contains(CANARY));
+}

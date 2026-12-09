@@ -805,12 +805,21 @@ fn relay(scratch: &Path, domain: &crate::config::DomainName, input: Option<&str>
         schema_version: DESK_SCHEMA_VERSION,
         input: reference,
     };
+    // llmlint: ignore-block[changed_behavior_has_e2e] no caller reaches this arm
+    // by asking: it is the desk directory the run created, and is serving from
+    // at this instant, refusing a write — a host failure, and a journey would
+    // have to revoke a live run's directory from under it. What it decides is
+    // the safe direction: nothing was filed, so nothing is waited on and the
+    // interrupt is answered failed. The redirection that could not be *stored*
+    // — the arm above — is `tests/e2e/sealed.rs`'s journey of an interrupt
+    // from a process that cannot find the domain declared.
     let written = serde_json::to_vec(&request)
         .ok()
         .is_some_and(|bytes| crate::run::replace_whole(&filed, &bytes).is_ok());
     if !written {
         return Delivery::sealed(InterruptOutcome::Failed);
     }
+    // llmlint: ignore-end[changed_behavior_has_e2e]
     // llmlint: ignore-block[changed_behavior_has_e2e] the arms below are what a
     // run that stops answering mid-request decides, and no journey can stage
     // one: the run under test answers every request it is alive for, and one
