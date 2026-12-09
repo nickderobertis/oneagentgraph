@@ -1087,9 +1087,12 @@ fn a_member_sealed_by_set_runs_in_a_live_area_that_is_gone_when_it_settles() {
     assert_eq!(judges[0]["kind"], "oneharness", "{composed}");
     assert!(judges[0].get("bin").is_none(), "{composed}");
     assert_eq!(judges[1]["kind"], "command", "{composed}");
+    // Compared resolved, because the graph document's directory is resolved
+    // through any symlink above it (macOS's `/var` is `/private/var`).
+    let composed_judge = judges[1]["command"][0].as_str().expect("an argv string");
     assert_eq!(
-        judges[1]["command"][0],
-        sandbox.workspace.at("judge.sh").display().to_string(),
+        std::fs::canonicalize(composed_judge).expect("the composed judge exists"),
+        std::fs::canonicalize(sandbox.workspace.at("judge.sh")).expect("the judge exists"),
         "{composed}"
     );
     // Nothing a member's scratch holds is under the run's state directory.
