@@ -1939,7 +1939,7 @@ pub struct Emitter {
     /// sealed in. Every payload it writes then leaves through
     /// [`crate::sealed::outward`], the one rule for a sealed member's outward
     /// strings, applied here so no publishing site can forget it.
-    domain: Option<Arc<str>>,
+    domain: Option<Arc<crate::config::DomainName>>,
 }
 
 /// A reader of every envelope an [`Emitter`] produces, unfiltered.
@@ -2044,16 +2044,16 @@ impl Emitter {
     /// This emitter, publishing for a member sealed in `domain`: every payload
     /// it writes carries `domain` and nothing but classification and activity.
     #[must_use]
-    pub fn sealed_in(&self, domain: &str) -> Self {
+    pub fn sealed_in(&self, domain: &crate::config::DomainName) -> Self {
         Self {
-            domain: Some(domain.into()),
+            domain: Some(Arc::new(domain.clone())),
             ..self.clone()
         }
     }
 
     /// The domain this emitter's member is sealed in, when it is.
     #[must_use]
-    pub fn domain(&self) -> Option<&str> {
+    pub fn domain(&self) -> Option<&crate::config::DomainName> {
         self.domain.as_deref()
     }
 

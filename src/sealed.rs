@@ -848,13 +848,49 @@ fn is_reference(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// `payload` holding only `kept`, each as it was written.
+/// Whether `text` is shaped like a classification — an identity, a kind, a
+/// timestamp, an id — rather than prose: one run of at most [`MAX_WORD`]
+/// characters with no whitespace and no control character in it.
+fn is_word(text: &str) -> bool {
+    text.chars().count() <= MAX_WORD && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// The longest string a kept field may carry: longer than any identity, id or
+/// timestamp this crate publishes, and far short of a sentence run together.
+const MAX_WORD: usize = 256;
+
+/// The two kept fields that are mappings, and so are read one level down:
+/// a turn's `usage` and a restart's `cause`.
+const MAPPINGS: [&str; 2] = ["usage", "cause"];
+
+/// `value` when it is something a classification can be — a boolean, a
+/// number, or a string shaped like a word — and nothing when it is not. What a
+/// field is *named* is not enough to carry it out of a domain: a kept field
+/// holding prose, a list or a mapping is withheld like a field never named.
+fn held(value: &Value) -> Option<Value> {
+    match value {
+        Value::Bool(_) | Value::Number(_) | Value::Null => Some(value.clone()),
+        Value::String(text) if is_word(text) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+/// `payload` holding only `kept`, each held to what a classification can be:
+/// a scalar, or — for [`MAPPINGS`] alone — a mapping of them.
 fn only(payload: &Map<String, Value>, kept: &[&str]) -> Map<String, Value> {
     kept.iter()
         .filter_map(|key| {
-            payload
-                .get(*key)
-                .map(|value| ((*key).to_string(), value.clone()))
+            let value = payload.get(*key)?;
+            let value = match value {
+                Value::Object(fields) if MAPPINGS.contains(key) => Value::Object(
+                    fields
+                        .iter()
+                        .filter_map(|(name, field)| Some((name.clone(), held(field)?)))
+                        .collect(),
+                ),
+                scalar => held(scalar)?,
+            };
+            Some(((*key).to_string(), value))
         })
         .collect()
 }
@@ -893,7 +929,7 @@ pub(crate) fn token(text: &str) -> String {
 /// [`EventKind`], so a kind added to the vocabulary fails this build until it
 /// is decided.
 pub fn outward(
-    domain: &str,
+    domain: &DomainName,
     kind: EventKind,
     payload: &Map<String, Value>,
     artifacts: Vec<Artifact>,
@@ -1010,10 +1046,24 @@ pub fn outward(
             }
             only(payload, &["role", "turn", "identity", "history_id"])
         }
-        EventKind::PreTurnContext => only(
-            payload,
-            &["label", "command", "outcome", "bytes", "truncated"],
-        ),
+        EventKind::PreTurnContext => {
+            let mut shaped = only(payload, &["outcome", "bytes", "truncated"]);
+            // The view's label and argv are the graph document's own words,
+            // written outside the domain by whoever wrote the graph: kept as
+            // written when they are the text and the list of text they are
+            // declared as, and withheld when they are anything else.
+            if let Some(label) = payload.get("label").filter(|label| label.is_string()) {
+                shaped.insert("label".into(), label.clone());
+            }
+            if let Some(command) = payload.get("command").filter(|command| {
+                command
+                    .as_array()
+                    .is_some_and(|argv| argv.iter().all(Value::is_string))
+            }) {
+                shaped.insert("command".into(), command.clone());
+            }
+            shaped
+        }
         EventKind::MemberDied => {
             let mut shaped = only(payload, &["rule", "cause", "exit_code", "disposition"]);
             shaped.insert("detail".into(), empty());
@@ -1138,6 +1188,10 @@ pub fn outward(
 mod tests {
     use super::*;
 
+    fn acme() -> DomainName {
+        DomainName::try_from("acme".to_string()).expect("a domain name")
+    }
+
     fn map(value: Value) -> Map<String, Value> {
         value.as_object().cloned().expect("a mapping")
     }
@@ -1167,7 +1221,7 @@ mod tests {
                 "rule": "provider-failure", "cause": "auth", "exit_code": 7,
                 "outcome": "failed", "bytes": 12, "label": "queue",
             }));
-            let (shaped, _) = outward("acme", kind, &payload, Vec::new());
+            let (shaped, _) = outward(&acme(), kind, &payload, Vec::new());
             let rendered = Value::Object(shaped.clone()).to_string();
             if matches!(kind, EventKind::GraphStarted | EventKind::GraphSettled) {
                 // The graph's own two events are no member's, and carry nothing
@@ -1193,7 +1247,7 @@ mod tests {
             "kind": "tool_call", "name": "Bash", "detail": "just check", "output": "ok",
             "tool_call_id": "t1", "index": 4, "category": "shell", "chars": 21,
         }));
-        let (shaped, _) = outward("acme", EventKind::TurnActivity, &payload, Vec::new());
+        let (shaped, _) = outward(&acme(), EventKind::TurnActivity, &payload, Vec::new());
         assert_eq!(
             Value::Object(shaped),
             serde_json::json!({
@@ -1203,7 +1257,7 @@ mod tests {
         );
         // An event nobody counted is counted here, over the text it carried.
         let uncounted = map(serde_json::json!({"kind": "message", "output": "héllo", "index": 0}));
-        let (shaped, _) = outward("acme", EventKind::TurnActivity, &uncounted, Vec::new());
+        let (shaped, _) = outward(&acme(), EventKind::TurnActivity, &uncounted, Vec::new());
         assert_eq!(shaped["chars"], 5);
     }
 
@@ -1215,7 +1269,7 @@ mod tests {
             "candidates": [{"identity": "claude-code:cleared", "failure_kind": "auth",
                             "detail": "not logged in"}],
         }));
-        let (shaped, _) = outward("acme", EventKind::MemberDied, &payload, Vec::new());
+        let (shaped, _) = outward(&acme(), EventKind::MemberDied, &payload, Vec::new());
         assert_eq!(
             Value::Object(shaped),
             serde_json::json!({
@@ -1236,7 +1290,7 @@ mod tests {
                          "verdict": {"value": true, "reason": ""}}],
             "report_path": "/state/report.json", "sealed_report": "acme:onejudge/r1",
         }));
-        let (shaped, _) = outward("acme", EventKind::MemberSettled, &payload, Vec::new());
+        let (shaped, _) = outward(&acme(), EventKind::MemberSettled, &payload, Vec::new());
         assert!(shaped.get("report_path").is_none());
         assert_eq!(shaped["sealed_report"], "acme:onejudge/r1");
         assert_eq!(shaped["completion_reason"], "completed");
@@ -1259,7 +1313,7 @@ mod tests {
             }],
         }));
         let (shaped, artifacts) = outward(
-            "acme",
+            &acme(),
             EventKind::MemberSettled,
             &payload,
             vec![
@@ -1282,7 +1336,7 @@ mod tests {
         // naming anything else, and any artifact on another kind, is dropped.
         let session = map(serde_json::json!({"history_id": "h1", "role": "agent", "turn": 1}));
         let (_, artifacts) = outward(
-            "acme",
+            &acme(),
             EventKind::OneharnessSession,
             &session,
             vec![
@@ -1293,12 +1347,48 @@ mod tests {
         assert_eq!(artifacts.len(), 1);
         assert_eq!((artifacts[0].id.as_str(), artifacts[0].bytes), ("h1", 0));
         let (_, artifacts) = outward(
-            "acme",
+            &acme(),
             EventKind::TurnStarted,
             &session,
             vec![artifact("h1", "report")],
         );
         assert!(artifacts.is_empty());
+    }
+
+    /// A kept field is kept only as what a classification can be: a field
+    /// named on the list but holding prose, a list or a mapping is withheld.
+    #[test]
+    fn a_kept_field_holding_anything_but_a_classification_is_withheld() {
+        let payload = map(serde_json::json!({
+            "kind": "tool_call", "index": 0,
+            "category": {"smuggled": "qzplanted words"},
+        }));
+        let (shaped, _) = outward(&acme(), EventKind::TurnActivity, &payload, Vec::new());
+        assert!(shaped.get("category").is_none(), "{shaped:?}");
+        let payload = map(serde_json::json!({
+            "turn": 1, "role": "qzplanted words in a role", "started_at": ["a", "b"],
+            "finished_at": "2026-12-08T00:00:00.000Z",
+            "usage": {"input_tokens": 3, "note": "qzplanted words", "nested": {"a": 1}},
+        }));
+        let (shaped, _) = outward(&acme(), EventKind::TurnCompleted, &payload, Vec::new());
+        assert_eq!(
+            Value::Object(shaped),
+            serde_json::json!({
+                "turn": 1, "finished_at": "2026-12-08T00:00:00.000Z",
+                "usage": {"input_tokens": 3}, "domain": "acme",
+            })
+        );
+        // A view's label and argv are the graph's own words, kept as declared.
+        let payload = map(serde_json::json!({
+            "label": "queue depth", "command": ["./views/queue depth", "--json"],
+            "outcome": "captured", "bytes": 12,
+        }));
+        let (shaped, _) = outward(&acme(), EventKind::PreTurnContext, &payload, Vec::new());
+        assert_eq!(shaped["label"], "queue depth");
+        assert_eq!(shaped["command"][0], "./views/queue depth");
+        let payload = map(serde_json::json!({"label": {"a": "b"}, "command": "one string"}));
+        let (shaped, _) = outward(&acme(), EventKind::PreTurnContext, &payload, Vec::new());
+        assert!(shaped.get("label").is_none() && shaped.get("command").is_none());
     }
 
     #[test]

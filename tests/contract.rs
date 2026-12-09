@@ -4347,7 +4347,9 @@ fn the_documented_sealed_members_are_what_this_build_declares() {
     // Each documented sealed payload is what the rule makes of a full one.
     let full = |value: Value| value.as_object().cloned().expect("a mapping");
     let sealed = |kind: EventKind, payload: Value| {
-        Value::Object(outward("acme", kind, &full(payload), Vec::new()).0)
+        let acme =
+            oneagentgraph::config::DomainName::try_from("acme".to_string()).expect("a domain name");
+        Value::Object(outward(&acme, kind, &full(payload), Vec::new()).0)
     };
     let block = |name: &str| -> Value {
         serde_json::from_str(&fenced_block(&format!("json {name}")))

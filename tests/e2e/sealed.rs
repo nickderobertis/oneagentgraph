@@ -1625,12 +1625,30 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
 
     // A process that prints, and exits without an outcome: the member died as
     // its process's exit, and what it printed went to the store.
+    // It also prints three envelopes: the graph's own settle, which is never a
+    // member's to say; another member's message; and a message of its own
+    // carrying words. Only the last is published, and as its outward shape.
+    let envelope = |kind: &str, member: &str, payload: &str| {
+        format!(
+            "{{\"v\":1,\"ts\":\"2026-12-08T00:00:00.000Z\",\"stream\":\"rogue\",\"seq\":1,\
+             \"source\":\"agentgraph\",\"kind\":\"{kind}\",\"labels\":{{\"member\":\"{member}\"}},\
+             \"payload\":{payload},\"artifacts\":[]}}"
+        )
+    };
+    let said = format!(
+        "{{\"turn\":1,\"role\":\"assistant\",\"text\":\"{}\"}}",
+        canary("host-envelope")
+    );
     let rogue = sandbox.script(
         "rogue-host.sh",
         &format!(
-            "printf '%s\\n' {:?}\nprintf '%s\\n' {:?} >&2\nexit 7\n",
+            "printf '%s\\n' {:?}\nprintf '%s\\n' {:?} >&2\n\
+             printf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nexit 7\n",
             canary("host-stdout"),
-            canary("host-stderr")
+            canary("host-stderr"),
+            envelope("graph-settled", "solo", "{\"exit_code\":0,\"members\":{}}"),
+            envelope("turn-message", "another", &said),
+            envelope("turn-message", "solo", &said),
         ),
     );
     let ended = hosted_by(&rogue.display().to_string());
@@ -1644,6 +1662,22 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
         })
     );
     assert!(sandbox.stored().contains(&canary("host-stderr")));
+    // What the process printed as envelopes: the graph settled once, on the
+    // parent's own word; nothing was published for a member it was not started
+    // for; and its own message left as its shape.
+    let settled = ended.of_kind("graph-settled");
+    assert_eq!(settled.len(), 1, "{:?}", ended.kinds());
+    assert_eq!(settled[0]["payload"]["exit_code"], 1);
+    assert!(of(&ended, "another", "turn-message").is_empty());
+    let relayed = of(&ended, "solo", "turn-message");
+    assert_eq!(relayed.len(), 1, "{:?}", ended.kinds());
+    assert_eq!(
+        relayed[0]["payload"],
+        serde_json::json!({
+            "turn": 1, "role": "assistant", "text": "",
+            "chars": canary("host-envelope").chars().count(), "domain": DOMAIN,
+        })
+    );
     for run in [&unstarted, &ended] {
         for surface in [&run.stdout, &run.stderr] {
             assert!(!surface.contains(CANARY), "{surface}");
@@ -1969,4 +2003,44 @@ fn a_paced_sealed_conversation_inside_its_domain_is_reset_by_its_reset_on() {
     assert!(output.status.code().is_some());
     assert!(!sandbox.state_text().contains(CANARY));
     live.close().expect("the opener closes its area");
+}
+
+/// A sealed member asked to finish lets its live turn close and ends as the
+/// cancel it was asked for, and the report kept for it under the run's state
+/// directory is its outward shape, naming the full one in the domain.
+#[test]
+fn a_sealed_member_asked_to_finish_keeps_its_report_as_its_outward_shape() {
+    let sandbox = Sandbox::new();
+    let (child, run_id, release) = held_single(&sandbox, &[]);
+    sandbox
+        .run(&["cancel", &run_id, "--mode", "finish"])
+        .expect_code(0);
+    std::fs::write(&release, "go").expect("release");
+    let output = child.wait_with_output().expect("the run finishes");
+    let run = Run {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    };
+    run.expect_code(1);
+    let died = &of(&run, "solo", "member-died")[0]["payload"];
+    assert_eq!(
+        died,
+        &serde_json::json!({
+            "rule": "provider-failure", "cause": "cancelled", "detail": "", "domain": DOMAIN,
+        })
+    );
+    let report: Value = serde_json::from_str(&sandbox.workspace.member_file("solo", "report.json"))
+        .expect("the finished member's report is kept");
+    assert!(
+        report["sealed_report"]
+            .as_str()
+            .is_some_and(|kept| kept.starts_with(&format!("{DOMAIN}:"))),
+        "{report}"
+    );
+    for surface in [&run.stdout, &run.stderr, &sandbox.state_text()] {
+        assert!(!surface.contains(CANARY), "{surface}");
+    }
+    // The turn it let close is in the domain, in full.
+    assert!(sandbox.stored().contains(&canary("stall-reply")));
 }

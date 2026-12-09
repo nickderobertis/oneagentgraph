@@ -385,7 +385,8 @@ mod tests {
         let lines = String::from_utf8(child.0.lock().expect("recorder").clone()).expect("utf-8");
 
         let parent = Recorder::default();
-        let emitter = Emitter::new("run-1", Box::new(parent.clone())).sealed_in("acme");
+        let acme = crate::config::DomainName::try_from("acme".to_string()).expect("a name");
+        let emitter = Emitter::new("run-1", Box::new(parent.clone())).sealed_in(&acme);
         for line in lines.lines().chain(["not an envelope", "{}"]) {
             relay(line, "two", &emitter);
         }
