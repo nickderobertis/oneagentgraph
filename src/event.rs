@@ -1940,6 +1940,10 @@ pub struct Emitter {
     /// [`crate::sealed::outward`], the one rule for a sealed member's outward
     /// strings, applied here so no publishing site can forget it.
     domain: Option<Arc<crate::config::DomainName>>,
+    /// The pre-turn views the member's graph declares, by label: what a sealed
+    /// member's `pre-turn-context` takes its `label` and `command` from, so
+    /// neither is ever copied out of a payload.
+    views: Arc<[(String, Vec<String>)]>,
 }
 
 /// A reader of every envelope an [`Emitter`] produces, unfiltered.
@@ -1967,6 +1971,7 @@ impl Emitter {
             labels: Labels::default(),
             observer: None,
             domain: None,
+            views: Arc::from([]),
         }
     }
 
@@ -1984,6 +1989,7 @@ impl Emitter {
             labels: self.labels.clone(),
             observer: Some(observer),
             domain: self.domain.clone(),
+            views: Arc::clone(&self.views),
         }
     }
 
@@ -2010,6 +2016,7 @@ impl Emitter {
             labels: self.labels.clone(),
             observer: self.observer.clone(),
             domain: self.domain.clone(),
+            views: Arc::clone(&self.views),
         }
     }
 
@@ -2038,6 +2045,7 @@ impl Emitter {
             labels: merged,
             observer: self.observer.clone(),
             domain: self.domain.clone(),
+            views: Arc::clone(&self.views),
         }
     }
 
@@ -2047,6 +2055,16 @@ impl Emitter {
     pub fn sealed_in(&self, domain: &crate::config::DomainName) -> Self {
         Self {
             domain: Some(Arc::new(domain.clone())),
+            ..self.clone()
+        }
+    }
+
+    /// This emitter, knowing the pre-turn views its member's graph declares —
+    /// each as its label and its argv.
+    #[must_use]
+    pub fn declaring(&self, views: Vec<(String, Vec<String>)>) -> Self {
+        Self {
+            views: views.into(),
             ..self.clone()
         }
     }
@@ -2114,7 +2132,14 @@ impl Emitter {
     ) -> Envelope {
         let stamped = self.bus.clone().with_labels(self.stamp_session(kind));
         let (payload, artifacts) = match &self.domain {
-            Some(domain) => crate::sealed::outward(domain, kind, &payload, artifacts),
+            Some(domain) => {
+                let (mut shaped, artifacts) =
+                    crate::sealed::outward(domain, kind, &payload, artifacts);
+                if kind == EventKind::PreTurnContext {
+                    crate::sealed::declared_view(&mut shaped, &payload, &self.views);
+                }
+                (shaped, artifacts)
+            }
             None => (payload, artifacts),
         };
         let envelope = match stamped.try_emit(kind, payload, artifacts) {

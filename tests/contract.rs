@@ -4403,17 +4403,27 @@ fn the_documented_sealed_members_are_what_this_build_declares() {
         ),
         block("sealed-oneharness-session")
     );
-    assert_eq!(
-        sealed(
-            EventKind::PreTurnContext,
-            serde_json::json!({
-                "label": "queue", "command": ["./views/queue-depth", "--json"],
-                "outcome": "failed", "bytes": 0,
-                "detail": "./views/queue-depth exited 1: the queue is on fire",
-            })
-        ),
-        block("sealed-pre-turn-context")
+    // A view's label and argv are the graph document's own: put back from
+    // what the graph declares, and never copied out of the payload.
+    let view = full(serde_json::json!({
+        "label": "queue", "command": ["something", "else"],
+        "outcome": "failed", "bytes": 0,
+        "detail": "./views/queue-depth exited 1: the queue is on fire",
+    }));
+    let acme =
+        oneagentgraph::config::DomainName::try_from("acme".to_string()).expect("a domain name");
+    let (mut shaped, _) = outward(&acme, EventKind::PreTurnContext, &view, Vec::new());
+    assert!(shaped.get("label").is_none() && shaped.get("command").is_none());
+    oneagentgraph::sealed::declared_view(
+        &mut shaped,
+        &view,
+        &[(
+            "queue".to_string(),
+            vec!["./views/queue-depth".to_string(), "--json".to_string()],
+        )],
     );
+    // In the order the documented payload spells it.
+    assert_eq!(Value::Object(shaped), block("sealed-pre-turn-context"));
     assert_eq!(
         sealed(
             EventKind::MemberSettled,

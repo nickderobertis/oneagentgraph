@@ -771,6 +771,29 @@ pub(crate) fn settle(state: &Path) {
     }
 }
 
+/// Put back, on a sealed member's shaped `pre-turn-context`, the `label` and
+/// `command` its graph declares for the view `full` names — the graph
+/// document's own argv, written outside the domain by whoever wrote the graph.
+///
+/// Matched against `declared` rather than copied from `full`: a view the graph
+/// does not declare has no label or argv of the graph's to show, so it is
+/// published with neither.
+pub fn declared_view(
+    shaped: &mut Map<String, Value>,
+    full: &Map<String, Value>,
+    declared: &[(String, Vec<String>)],
+) {
+    let Some((label, command)) = full
+        .get("label")
+        .and_then(Value::as_str)
+        .and_then(|named| declared.iter().find(|(label, _)| label == named))
+    else {
+        return;
+    };
+    shaped.insert("label".into(), Value::String(label.clone()));
+    shaped.insert("command".into(), serde_json::json!(command));
+}
+
 /// `report` as this crate stores and publishes a sealed member's: the engine's
 /// own outward shape of it, less the one thing this crate itself put there — a
 /// spawned process's group is named by the member's scratch, which is a path
@@ -1039,6 +1062,7 @@ pub fn outward(
             // locates the store, and its size is the store's to say.
             artifacts.retain(|artifact| {
                 artifact.kind == crate::event::ONEHARNESS_SESSION_ARTIFACT
+                    && is_reference(&artifact.id)
                     && payload.get("history_id").and_then(Value::as_str) == Some(&artifact.id)
             });
             for artifact in &mut artifacts {
@@ -1046,24 +1070,10 @@ pub fn outward(
             }
             only(payload, &["role", "turn", "identity", "history_id"])
         }
-        EventKind::PreTurnContext => {
-            let mut shaped = only(payload, &["outcome", "bytes", "truncated"]);
-            // The view's label and argv are the graph document's own words,
-            // written outside the domain by whoever wrote the graph: kept as
-            // written when they are the text and the list of text they are
-            // declared as, and withheld when they are anything else.
-            if let Some(label) = payload.get("label").filter(|label| label.is_string()) {
-                shaped.insert("label".into(), label.clone());
-            }
-            if let Some(command) = payload.get("command").filter(|command| {
-                command
-                    .as_array()
-                    .is_some_and(|argv| argv.iter().all(Value::is_string))
-            }) {
-                shaped.insert("command".into(), command.clone());
-            }
-            shaped
-        }
+        // A view's `label` and `command` are not taken from the payload at all:
+        // they are the graph document's own words, and [`declared_view`] puts
+        // back the ones the member's graph declares.
+        EventKind::PreTurnContext => only(payload, &["outcome", "bytes", "truncated"]),
         EventKind::MemberDied => {
             let mut shaped = only(payload, &["rule", "cause", "exit_code", "disposition"]);
             shaped.insert("detail".into(), empty());
@@ -1071,10 +1081,13 @@ pub fn outward(
                 let kept: Vec<Value> = candidates
                     .iter()
                     .map(|candidate| {
+                        // Each held to what a classification can be, as every
+                        // kept field is: an identity or a kind, or nothing.
+                        let kept =
+                            |key: &str| candidate.get(key).and_then(held).unwrap_or(Value::Null);
                         serde_json::json!({
-                            "identity": candidate.get("identity").cloned().unwrap_or(Value::Null),
-                            "failure_kind":
-                                candidate.get("failure_kind").cloned().unwrap_or(Value::Null),
+                            "identity": kept("identity"),
+                            "failure_kind": kept("failure_kind"),
                             "detail": "",
                         })
                     })
@@ -1114,6 +1127,15 @@ pub fn outward(
                 "context_tokens_after",
             ],
         ),
+        // llmlint: ignore-block[changed_behavior_has_e2e] no sealed member
+        // publishes this kind, so there is no journey to drive: onejudge
+        // configures no idle compaction for a sealed plan (`docs/sealed.md`,
+        // "What a sealed conversation does not do"), so `Plan::idle_compaction`
+        // answers none and the hold never compacts. The arm exists because this
+        // match is exhaustive over every kind on purpose, and what it decides
+        // is the safe direction if onejudge ever compacts a sealed side: the
+        // session's name and the reason are withheld. Held, with every other
+        // kind, by `tests::no_kind_carries_prose_out_of_a_domain`.
         EventKind::ConversationCompacted => only(
             payload,
             &[
@@ -1125,6 +1147,7 @@ pub fn outward(
                 "context_tokens_after",
             ],
         ),
+        // llmlint: ignore-end[changed_behavior_has_e2e]
         EventKind::JudgeVerdict => {
             let mut shaped = only(payload, &["member", "bar_fingerprint"]);
             // The verdict is one of three words; held to a token so nothing
@@ -1139,21 +1162,18 @@ pub fn outward(
                     findings
                         .iter()
                         .map(|finding| {
-                            let mut kept = Map::new();
-                            if let Some(written) = finding.as_object() {
-                                for (key, value) in written {
-                                    let classification = matches!(
-                                        key.as_str(),
-                                        "source" | "judge" | "kind" | "decision"
-                                    );
-                                    kept.insert(
-                                        key.clone(),
-                                        if classification {
-                                            value.clone()
-                                        } else {
-                                            empty()
-                                        },
-                                    );
+                            // Who found what, by its classification; the words
+                            // of a finding are empty, and nothing else it
+                            // carried is kept.
+                            let mut kept = finding
+                                .as_object()
+                                .map(|written| {
+                                    only(written, &["source", "judge", "kind", "decision"])
+                                })
+                                .unwrap_or_default();
+                            for words in ["criterion", "reason", "text"] {
+                                if finding.get(words).is_some() {
+                                    kept.insert(words.into(), empty());
                                 }
                             }
                             Value::Object(kept)
@@ -1378,17 +1398,61 @@ mod tests {
                 "usage": {"input_tokens": 3}, "domain": "acme",
             })
         );
-        // A view's label and argv are the graph's own words, kept as declared.
+        // A view's label and argv are the graph's own words: never copied from
+        // the payload, and put back from what the graph declares.
+        let declared = vec![(
+            "queue depth".to_string(),
+            vec!["./views/queue depth".to_string(), "--json".to_string()],
+        )];
         let payload = map(serde_json::json!({
-            "label": "queue depth", "command": ["./views/queue depth", "--json"],
+            "label": "queue depth", "command": ["qzplanted", "words"],
             "outcome": "captured", "bytes": 12,
         }));
-        let (shaped, _) = outward(&acme(), EventKind::PreTurnContext, &payload, Vec::new());
-        assert_eq!(shaped["label"], "queue depth");
-        assert_eq!(shaped["command"][0], "./views/queue depth");
-        let payload = map(serde_json::json!({"label": {"a": "b"}, "command": "one string"}));
-        let (shaped, _) = outward(&acme(), EventKind::PreTurnContext, &payload, Vec::new());
+        let (mut shaped, _) = outward(&acme(), EventKind::PreTurnContext, &payload, Vec::new());
         assert!(shaped.get("label").is_none() && shaped.get("command").is_none());
+        declared_view(&mut shaped, &payload, &declared);
+        assert_eq!(shaped["label"], "queue depth");
+        assert_eq!(
+            shaped["command"],
+            serde_json::json!(["./views/queue depth", "--json"])
+        );
+        let undeclared = map(serde_json::json!({"label": "qzplanted words", "outcome": "empty"}));
+        let (mut shaped, _) = outward(&acme(), EventKind::PreTurnContext, &undeclared, Vec::new());
+        declared_view(&mut shaped, &undeclared, &declared);
+        assert!(shaped.get("label").is_none() && shaped.get("command").is_none());
+        // And a candidate, a finding and a session's artifact keep nothing that
+        // is not a classification.
+        let died = map(serde_json::json!({
+            "rule": "provider-failure", "cause": "auth",
+            "candidates": [{"identity": {"a": "qzplanted words"}, "failure_kind": "qzplanted words"}],
+        }));
+        let (shaped, _) = outward(&acme(), EventKind::MemberDied, &died, Vec::new());
+        assert_eq!(
+            shaped["candidates"],
+            serde_json::json!([{"identity": null, "failure_kind": null, "detail": ""}])
+        );
+        let judged = map(serde_json::json!({
+            "member": "worker", "verdict": "fail",
+            "findings": [{"source": "judge", "judge": "qzplanted words", "smuggled": "x",
+                          "reason": "words", "text": "words"}],
+        }));
+        let (shaped, _) = outward(&acme(), EventKind::JudgeVerdict, &judged, Vec::new());
+        assert_eq!(
+            shaped["findings"],
+            serde_json::json!([{"source": "judge", "reason": "", "text": ""}])
+        );
+        let session = map(serde_json::json!({"history_id": "a path/with words"}));
+        let (_, artifacts) = outward(
+            &acme(),
+            EventKind::OneharnessSession,
+            &session,
+            vec![Artifact {
+                id: "a path/with words".into(),
+                kind: crate::event::ONEHARNESS_SESSION_ARTIFACT.into(),
+                bytes: 1,
+            }],
+        );
+        assert!(artifacts.is_empty());
     }
 
     #[test]

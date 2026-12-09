@@ -1780,9 +1780,73 @@ fn an_interrupt_of_a_sealed_member_between_firings_answers_no_turn() {
     assert_eq!(payload["delivered"], false, "{payload}");
     assert_eq!(payload["reason"], "", "{payload}");
     assert_eq!(payload["domain"], DOMAIN, "{payload}");
+
+    // Fired now, the member's clock says so as a sealed member's event, and the
+    // firing it starts settles like the first.
+    sandbox.run(&["trigger", &run_id, "solo"]).expect_code(0);
+    until("the triggered firing to settle", || {
+        journal(&sandbox)
+            .iter()
+            .filter(|event| is(event, "solo", "member-settled"))
+            .count()
+            == 2
+    });
+    let fired: Vec<Value> = journal(&sandbox)
+        .into_iter()
+        .filter(|event| is(event, "solo", "cron-fired"))
+        .collect();
+    assert_eq!(fired.len(), 1, "{fired:?}");
+    assert_eq!(fired[0]["payload"], serde_json::json!({"domain": DOMAIN}));
     sandbox.run(&["cancel", &run_id]).expect_code(0);
     let output = child.wait_with_output().expect("the run finishes");
     assert!(output.status.code().is_some());
+}
+
+/// A sealed chain that steps past a refusing candidate to one that runs says
+/// which it stepped past and why as a classification, and settles.
+#[test]
+fn a_sealed_chain_that_falls_through_names_the_candidate_it_stepped_past() {
+    let sandbox = Sandbox::new();
+    sandbox.profile(
+        "solo.toml",
+        None,
+        "fallback",
+        &[
+            ("first", &[("FAKE_HARNESS_REFUSAL", "auth")]),
+            ("second", &[]),
+        ],
+    );
+    sandbox.workspace.graph(&format!(
+        concat!(
+            "version: 14\nname: sealed-scope\n",
+            "members:\n  solo:\n    kind: oneharness\n    domain: {domain}\n",
+            "    oneharness_config: ./solo.toml\n",
+        ),
+        domain = DOMAIN,
+    ));
+    let dir = sandbox.workspace.dir().display().to_string();
+    let run = sandbox.run(&[
+        "run",
+        "./graph.yaml",
+        "--task",
+        "do it fake:complete-now",
+        "--dir",
+        &dir,
+    ]);
+    run.expect_code(0);
+    let advanced = of(&run, "solo", "fallback-advanced");
+    assert_eq!(advanced.len(), 1, "{:?}", run.kinds());
+    assert_eq!(
+        advanced[0]["payload"],
+        serde_json::json!({
+            "identity": "claude-code:first", "reason": "auth", "domain": DOMAIN,
+        })
+    );
+    assert_eq!(of(&run, "solo", "member-settled").len(), 1);
+    for surface in [&run.stdout, &run.stderr, &sandbox.state_text()] {
+        assert!(!surface.contains(CANARY), "{surface}");
+    }
+    assert!(sandbox.stored().contains(&canary("fallback-failure")));
 }
 
 /// One sealed single-sided member whose turn is held open, and the run id an

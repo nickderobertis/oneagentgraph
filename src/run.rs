@@ -1703,8 +1703,7 @@ fn run_announcing(
             };
             let (invocation, _) = &invocations[name];
             let (_, scratch) = &invocations[name];
-            let member_emitter =
-                member_emitter(&emitter, name, invocation.persona.as_deref(), scratch);
+            let member_emitter = member_emitter(&emitter, name, invocation, scratch);
             for (note, reset_on) in graph.members[name]
                 .scheduled_notes()
                 .iter()
@@ -1748,7 +1747,7 @@ fn run_announcing(
             // The same `member-started` a turn of its own would publish, plus
             // the delay before that turn: the member is up, and this names what
             // it will run when its clock comes due.
-            member_emitter(&emitter, &name, invocation.persona.as_deref(), scratch).emit(
+            member_emitter(&emitter, &name, invocation, scratch).emit(
                 EventKind::MemberStarted,
                 member::started_payload(&MemberStarted {
                     domain: None,
@@ -1878,7 +1877,7 @@ fn run_announcing(
             .get(name)
             .and_then(|(invocation, _)| invocation.persona.as_deref());
         let labelled = match invocations.get(name) {
-            Some((_, scratch)) => member_emitter(&emitter, name, persona, scratch),
+            Some((invocation, scratch)) => member_emitter(&emitter, name, invocation, scratch),
             None => emitter.with_labels(member::labels(emitter.stream(), name, persona)),
         };
         labelled.emit(
@@ -1929,10 +1928,30 @@ fn run_announcing(
 
 /// The emitter member `name` publishes through: the run's, labelled for it —
 /// and, for a sealed member, held to [`crate::sealed::outward`].
-fn member_emitter(emitter: &Emitter, name: &str, persona: Option<&str>, scratch: &Path) -> Emitter {
-    let labelled = emitter.with_labels(member::labels(emitter.stream(), name, persona));
+fn member_emitter(
+    emitter: &Emitter,
+    name: &str,
+    invocation: &Invocation,
+    scratch: &Path,
+) -> Emitter {
+    let labelled = emitter.with_labels(member::labels(
+        emitter.stream(),
+        name,
+        invocation.persona.as_deref(),
+    ));
     match crate::sealed::of(scratch) {
-        Some(seal) => labelled.sealed_in(seal.name()),
+        // A sealed member's views are published by the label and argv its
+        // graph declares, never by what a payload says they were.
+        Some(seal) => labelled
+            .sealed_in(seal.name())
+            .declaring(match &invocation.launch {
+                invoke::Launch::Harness(launch) => launch
+                    .views
+                    .iter()
+                    .map(|view| (view.label().to_string(), view.command()))
+                    .collect(),
+                invoke::Launch::Judge(_) => Vec::new(),
+            }),
         None => labelled,
     }
 }
@@ -2068,7 +2087,7 @@ pub(crate) fn host_member(
             ..crate::event::Labels::default()
         },
     );
-    let emitter = member_emitter(&emitter, name, invocation.persona.as_deref(), &scratch);
+    let emitter = member_emitter(&emitter, name, &invocation, &scratch);
     Ok(member::run(&invocation, &emitter, bounds, &scratch))
 }
 
@@ -2250,8 +2269,7 @@ fn spawn_cron(
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let (invocation, scratch) = &invocations[&name];
-        let member_emitter =
-            member_emitter(&emitter, &name, invocation.persona.as_deref(), scratch);
+        let member_emitter = member_emitter(&emitter, &name, invocation, scratch);
         let descendants = descendants_of(&name, &graph);
         let outcome = cron(
             &schedule,
@@ -2451,7 +2469,7 @@ fn run_wave(
                     name.clone(),
                     invocation.clone(),
                     scratch.clone(),
-                    member_emitter(emitter, name, invocation.persona.as_deref(), scratch),
+                    member_emitter(emitter, name, invocation, scratch),
                 ))
             })
             .collect();
