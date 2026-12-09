@@ -1030,6 +1030,8 @@ pub const REPORT_FILE: &str = "report.json";
 /// where the report went, or that it could not be stored.
 pub(crate) fn finished(document: &Value, scratch: &Path) -> String {
     let path = scratch.join(REPORT_FILE);
+    let sealed = crate::sealed::of(scratch).map(|_| crate::sealed::report(document));
+    let document = sealed.as_ref().unwrap_or(document);
     let rendered = serde_json::to_string(document).unwrap_or_default();
     match std::fs::write(&path, rendered) {
         Ok(()) => format!(
@@ -1083,6 +1085,10 @@ pub(crate) fn settle_report_judged(
     scratch: &Path,
     bar: Option<&crate::judge_only::BarFingerprint>,
 ) -> Outcome {
+    // What is stored under the run's state directory for a sealed member is its
+    // report's outward shape and nothing this crate added to it.
+    let sealed = crate::sealed::of(scratch).map(|_| crate::sealed::report(document));
+    let document = sealed.as_ref().unwrap_or(document);
     let rendered = serde_json::to_string(document).unwrap_or_default();
     let path = scratch.join(REPORT_FILE);
     // Best-effort: a member that settled is settled, and losing the stored copy
@@ -1123,7 +1129,10 @@ pub(crate) fn settle_report_judged(
     // A sealed member's report is its outward shape, and names the full one in
     // its domain's store; an unsealed report carries no such reference, and its
     // settle is exactly what it always was.
-    if let Some(kept) = document.get("sealed_report").filter(|kept| kept.is_string()) {
+    if let Some(kept) = document
+        .get("sealed_report")
+        .filter(|kept| kept.is_string())
+    {
         fields.insert("sealed_report".into(), kept.clone());
     }
     emitter.emit_with(

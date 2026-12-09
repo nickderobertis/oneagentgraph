@@ -1700,14 +1700,14 @@ fn run_announcing(
             // the delay before that turn: the member is up, and this names what
             // it will run when its clock comes due.
             member_emitter(&emitter, &name, invocation.persona.as_deref(), scratch).emit(
-                    EventKind::MemberStarted,
-                    member::started_payload(&MemberStarted {
-                        domain: None,
-                        runner: member::runner(&invocation.launch),
-                        start_after: Some(schedule.first_turn_after(graph.version)),
-                        truncated: false,
-                    }),
-                );
+                EventKind::MemberStarted,
+                member::started_payload(&MemberStarted {
+                    domain: None,
+                    runner: member::runner(&invocation.launch),
+                    start_after: Some(schedule.first_turn_after(graph.version)),
+                    truncated: false,
+                }),
+            );
             let span = first_span(&schedule, graph.version);
             cron_threads.push(spawn_cron(
                 schedule,
@@ -1833,9 +1833,9 @@ fn run_announcing(
             None => emitter.with_labels(member::labels(emitter.stream(), name, persona)),
         };
         labelled.emit(
-                EventKind::JudgeVerdict,
-                member::as_payload(&judged.payload(name)),
-            );
+            EventKind::JudgeVerdict,
+            member::as_payload(&judged.payload(name)),
+        );
     }
     let exit = match &judged {
         Some(judged) => judged.verdict.exit_code(),
@@ -2386,8 +2386,7 @@ fn run_wave(
         let Some((invocation, scratch)) = invocations.get(name) else {
             continue;
         };
-        let member_emitter =
-            member_emitter(emitter, name, invocation.persona.as_deref(), scratch);
+        let member_emitter = member_emitter(emitter, name, invocation.persona.as_deref(), scratch);
         let (name, invocation, scratch, tx) = (
             name.clone(),
             invocation.clone(),

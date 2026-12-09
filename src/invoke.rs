@@ -1217,10 +1217,7 @@ fn stamp_side(
         Some(model) => stamp_model(config, origin, model)?,
         None => config.to_string(),
     };
-    if side.mode.is_none()
-        && side.scratch.is_none()
-        && side.domain.is_none()
-        && base_dir.is_none()
+    if side.mode.is_none() && side.scratch.is_none() && side.domain.is_none() && base_dir.is_none()
     {
         return Ok(stamped);
     }

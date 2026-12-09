@@ -141,9 +141,10 @@ pub(crate) fn resolve(
     graph_dir: Option<&Path>,
     resolver: &mut Resolver,
 ) -> Result<Resolved, Error> {
-    let member = graph.members.get(name).ok_or_else(|| {
-        Error::InvalidConfig(format!("this graph has no member called {name:?}"))
-    })?;
+    let member = graph
+        .members
+        .get(name)
+        .ok_or_else(|| Error::InvalidConfig(format!("this graph has no member called {name:?}")))?;
     let field = member.domain().map(str::to_string);
     let ambient = ambient();
     if let (Some(field), Some(ambient)) = (&field, &ambient) {
@@ -660,6 +661,22 @@ pub(crate) fn settle(state: &Path) {
     }
 }
 
+/// `report` as this crate stores and publishes a sealed member's: the engine's
+/// own outward shape of it, less the one thing this crate itself put there — a
+/// spawned process's group is named by the member's scratch, which is a path
+/// inside the domain's live area.
+pub(crate) fn report(report: &Value) -> Value {
+    let mut shaped = report.clone();
+    if let Some(Value::Array(processes)) = shaped.get_mut("processes") {
+        for process in processes {
+            if let Some(group) = process.get_mut("group") {
+                *group = Value::String(String::new());
+            }
+        }
+    }
+    shaped
+}
+
 /// `payload` holding only `kept`, each as it was written.
 fn only(payload: &Map<String, Value>, kept: &[&str]) -> Map<String, Value> {
     kept.iter()
@@ -742,9 +759,14 @@ pub(crate) fn outward(
             shaped
         }
         EventKind::TurnActivity => {
-            let chars = payload.get("chars").and_then(Value::as_u64).unwrap_or_else(|| {
-                chars_of(payload, "name") + chars_of(payload, "detail") + chars_of(payload, "output")
-            });
+            let chars = payload
+                .get("chars")
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| {
+                    chars_of(payload, "name")
+                        + chars_of(payload, "detail")
+                        + chars_of(payload, "output")
+                });
             let mut shaped = only(payload, &["kind", "index", "category"]);
             shaped.insert("chars".into(), Value::from(chars));
             for key in ["name", "detail", "output"] {
@@ -752,9 +774,10 @@ pub(crate) fn outward(
             }
             shaped
         }
-        EventKind::TurnCompleted => {
-            only(payload, &["turn", "role", "usage", "started_at", "finished_at"])
-        }
+        EventKind::TurnCompleted => only(
+            payload,
+            &["turn", "role", "usage", "started_at", "finished_at"],
+        ),
         EventKind::JudgeDecided => {
             let mut shaped = only(payload, &["turn", "judge", "kind", "decision"]);
             shaped.insert("reason".into(), empty());
@@ -778,7 +801,9 @@ pub(crate) fn outward(
             }
             shaped
         }
-        EventKind::NoteAdmitted => only(payload, &["member", "addressee", "offer", "scheduled_note"]),
+        EventKind::NoteAdmitted => {
+            only(payload, &["member", "addressee", "offer", "scheduled_note"])
+        }
         EventKind::NoteWithdrawn => only(payload, &["member", "offer", "reason", "scheduled_note"]),
         EventKind::CronFired => only(payload, &["scheduled_note", "undelivered"]),
         EventKind::CronReset => only(payload, &["scheduled_note", "cause"]),
@@ -800,9 +825,10 @@ pub(crate) fn outward(
             }
             only(payload, &["role", "turn", "identity", "history_id"])
         }
-        EventKind::PreTurnContext => {
-            only(payload, &["label", "command", "outcome", "bytes", "truncated"])
-        }
+        EventKind::PreTurnContext => only(
+            payload,
+            &["label", "command", "outcome", "bytes", "truncated"],
+        ),
         EventKind::MemberDied => {
             let mut shaped = only(payload, &["rule", "cause", "exit_code", "disposition"]);
             shaped.insert("detail".into(), empty());
@@ -892,11 +918,17 @@ pub(crate) fn outward(
                             let mut kept = Map::new();
                             if let Some(written) = finding.as_object() {
                                 for (key, value) in written {
-                                    let classification =
-                                        matches!(key.as_str(), "source" | "judge" | "kind" | "decision");
+                                    let classification = matches!(
+                                        key.as_str(),
+                                        "source" | "judge" | "kind" | "decision"
+                                    );
                                     kept.insert(
                                         key.clone(),
-                                        if classification { value.clone() } else { empty() },
+                                        if classification {
+                                            value.clone()
+                                        } else {
+                                            empty()
+                                        },
                                     );
                                 }
                             }
@@ -957,8 +989,14 @@ mod tests {
                 assert!(shaped.get("domain").is_none(), "{kind:?}");
                 continue;
             }
-            assert!(!rendered.contains("qzplanted"), "{kind:?} kept prose: {rendered}");
-            assert!(!rendered.contains("qzroot"), "{kind:?} kept a path: {rendered}");
+            assert!(
+                !rendered.contains("qzplanted"),
+                "{kind:?} kept prose: {rendered}"
+            );
+            assert!(
+                !rendered.contains("qzroot"),
+                "{kind:?} kept a path: {rendered}"
+            );
             assert_eq!(shaped["domain"], "acme", "{kind:?}");
         }
     }

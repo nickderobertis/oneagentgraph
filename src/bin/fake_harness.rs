@@ -1183,10 +1183,8 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
             Vec::new()
         };
         let mut content = narration;
-        content.push(
-            json!({"type": "tool_use", "id": "t1", "name": "Bash",
-                   "input": {"command": format!("just check{}", canary("tool-input"))}}),
-        );
+        content.push(json!({"type": "tool_use", "id": "t1", "name": "Bash",
+                   "input": {"command": format!("just check{}", canary("tool-input"))}}));
         emit(&json!({
             "type": "assistant", "session_id": session,
             "message": {"id": "m1", "type": "message", "role": "assistant", "content": content},

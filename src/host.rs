@@ -291,7 +291,9 @@ pub fn serve(spec_path: &Path, env: &BTreeMap<String, String>) -> Result<i32, Er
     let spec: Spec = std::fs::read(spec_path)
         .map_err(|err| err.to_string())
         .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|err| err.to_string()))
-        .map_err(|why| Error::InvalidConfig(format!("cannot read the hosted member's spec: {why}")))?;
+        .map_err(|why| {
+            Error::InvalidConfig(format!("cannot read the hosted member's spec: {why}"))
+        })?;
     let outcome = crate::run::host_member(&spec, env)?;
     println!("{}", outcome_line(&outcome));
     Ok(if outcome.is_success() {
@@ -326,6 +328,9 @@ mod tests {
 
     #[test]
     fn a_line_that_is_no_outcome_is_not_read_as_one() {
-        assert_eq!(outcome_of(&serde_json::json!({"kind": "turn-started"})), None);
+        assert_eq!(
+            outcome_of(&serde_json::json!({"kind": "turn-started"})),
+            None
+        );
     }
 }

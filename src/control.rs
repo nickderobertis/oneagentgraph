@@ -878,8 +878,7 @@ impl Drop for Desk {
         // The marker first, so a request filed from here on is answered at once
         // as a member with no turn rather than waited on.
         let _ = std::fs::remove_file(&self.open);
-        self.closed
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

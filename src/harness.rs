@@ -497,6 +497,20 @@ struct Events {
 impl EventSink for Events {
     fn run_began(&mut self, begun: &oneharness_core::io::run::RunBegun) -> SinkStep {
         let transcript = crate::event::Transcript::from_begun(begun);
+        // A sealed candidate's history is named by its id and read inside the
+        // domain: the shared store holds its outward shape alone, so there is
+        // no content there to reference, and where it is filed is not said.
+        if self.emitter.domain().is_some() {
+            transcript.announce(
+                &self.emitter,
+                crate::event::Role::Agent,
+                THE_ONLY_TURN,
+                begun.harness_id.to_string(),
+            );
+            self.turn.open(&self.emitter);
+            self.transcript = None;
+            return SinkStep::Continue;
+        }
         if !transcript.available() {
             self.transcript = None;
             return SinkStep::Continue;
