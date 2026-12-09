@@ -344,6 +344,13 @@ fn a_sealed_member_without_an_inherited_area_is_refused_beside_an_unsealed_one_t
             .is_some_and(|said| said.starts_with("unstartable")),
         "{record}"
     );
+    // The conversation's note spool closed on the classification alone, not on
+    // onejudge's own words for the failure.
+    let run_id = record["run_id"].as_str().expect("the run recorded its id");
+    assert_eq!(
+        spool_closed_with(&sandbox, run_id, "two"),
+        serde_json::json!({"member_settled": {"outcome": "its conversation failed"}})
+    );
     // What refused each is oneharness's and onejudge's own words, kept in the
     // domain and printed nowhere.
     let stored = sandbox.stored();
