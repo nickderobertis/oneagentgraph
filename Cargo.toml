@@ -528,7 +528,18 @@ test-doubles = []
 # conversation and of a side that cannot be sealed. From it onejudge refuses a
 # spawned `oneharness` CLI below 0.35.0, so the `justfile` pin moved with it.
 # `tests/e2e/sealed.rs` drives a sealed member of each kind.
-onejudge = { version = "0.28.0", features = ["cli"] }
+# **0.29.0 is what is linked**, moved in lockstep with oneharness-core 0.40.0
+# below: its published requirement is `^0.40.0`, which 0.28.0's `^0.38.0`
+# excludes, so the two are edited together or the graph carries two cores. It
+# is taken for the core it links: the engine that links this crate beside
+# onejudge needs that core's `Domain::export`, and may link only one copy of
+# `oneharness-core` — a second would let the half of the tree this crate and
+# onejudge drive enforce a different domain than the engine's, on a
+# confidentiality boundary. Nothing this crate calls changed; it refuses a
+# sealed conversation whose worktree is outside the live area it would run in
+# (`SealError::WorktreeOutsideLiveArea`), and it names `oneharness` 0.37.0 as
+# the CLI it spawns, so the `justfile` pin moved with it.
+onejudge = { version = "0.29.0", features = ["cli"] }
 # llmlint: ignore-end[changed_behavior_has_e2e]
 # The typed message bus, linked rather than restated — the *generic* core alone.
 # The envelope's shape, the filter grammar, the payload bounds and redaction, the
@@ -760,7 +771,20 @@ schemars = { version = "1", features = ["preserve_order"] }
 # `domain::shape::{event, report}`, its one definition of what a sealed run's
 # outward shape keeps, which `src/harness.rs` shapes a sealed `kind:
 # oneharness` member through rather than restating.
-oneharness-core = "0.38.0"
+# **0.40.0 is what is linked**, in lockstep with onejudge 0.29.0 above, and
+# for the reason that one is: one core in the graph, the one carrying the
+# `Domain::export` and `ExportRequest` the engine linking this crate needs for
+# domain export. It crosses 0.39.0 and 0.39.1, which check what leaves a domain,
+# guard it from outside agents and bill a sealed Codex run by API key. Its
+# break is that a sealed turn is held in its harness sandbox: a run whose
+# working directory is outside its live area is refused, as are `bypass` and a
+# Claude Code release below 2.1.314. So a sealed member does its work only in a
+# graph run inside its domain, its worktree under the inherited area's
+# `work_dir()`; `src/run.rs` then withholds the run's `dir`, which is a path
+# under the domain's root. An area this crate opens for a member itself holds
+# no worktree, and such a member is refused as a classification
+# (`tests/e2e/sealed.rs`).
+oneharness-core = "0.40.0"
 clap = { version = "4.6", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps JSON object keys in insertion order, so a re-serialized

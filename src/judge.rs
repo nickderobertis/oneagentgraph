@@ -1198,7 +1198,7 @@ fn supervise(
         // conversation that could not take it rather than left for a caller to
         // time out on.
         if let Some(ending) = ending.as_ref() {
-            ending.end(&terminal_refusal(&answer));
+            ending.end(&terminal_refusal(&answer, emitter.domain().is_some()));
         }
         finish(
             answer,
@@ -1307,18 +1307,30 @@ type Answer = Result<RunSummary, Box<RunFailure>>;
 /// so the reason carried is the supervisor's own where it gave one: a `done_when`
 /// it re-judged, or the settled reason a loop that ended without a completion
 /// decision records.
-fn terminal_refusal(answer: &Answer) -> crate::note::Undelivered {
+///
+/// A **sealed** conversation's refusal is its classification alone — failed,
+/// completed, or ended without completing — because it is written to the
+/// member's note spool under the run's state directory and answered to a
+/// caller outside the domain: the supervisor's words, a criterion, and
+/// onejudge's own failure prose are the domain's, kept in its store with the
+/// member's report and death.
+fn terminal_refusal(answer: &Answer, sealed: bool) -> crate::note::Undelivered {
     let Ok(summary) = answer else {
         let Err(failure) = answer else {
             unreachable!("the arm above")
         };
         return crate::note::Undelivered::MemberSettled {
-            outcome: format!("its conversation failed: {}", failure.error),
+            outcome: if sealed {
+                "its conversation failed".to_string()
+            } else {
+                format!("its conversation failed: {}", failure.error)
+            },
         };
     };
     let why = summary
         .done_when
         .as_ref()
+        .filter(|_| !sealed)
         .map(|done| {
             format!(
                 "its supervisor judged {:?} {}",
@@ -1330,7 +1342,7 @@ fn terminal_refusal(answer: &Answer) -> crate::note::Undelivered {
                 }
             )
         })
-        .or_else(|| summary.report.settled_reason.clone())
+        .or_else(|| summary.report.settled_reason.clone().filter(|_| !sealed))
         .unwrap_or_else(|| {
             if summary.completed {
                 "its conversation completed".to_string()

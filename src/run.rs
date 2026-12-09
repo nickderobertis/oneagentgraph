@@ -1486,6 +1486,9 @@ fn run_announcing(
     // The judged member's bar, for a judge-only run — computed as its launch is
     // prepared, before anything starts.
     let mut bar = None;
+    // Whether the run's directory is inside a sealed member's live area — the
+    // place a sealed run has to work from — and so the domain's, never printed.
+    let mut dir_sealed = false;
     for (name, member) in &graph.members {
         let scratch = root.join(MEMBERS_DIR).join(name);
         std::fs::create_dir_all(&scratch).map_err(|err| {
@@ -1502,6 +1505,7 @@ fn run_announcing(
         )?;
         let seal = crate::sealed::Seal::enter(name, &resolved)?;
         if let Some(seal) = &seal {
+            dir_sealed |= seal.holds(&request.dir);
             let host = seal
                 .owned()
                 .then(|| crate::host::Spec::of(request, &run_id, MemberName::parse(name)))
@@ -1633,7 +1637,11 @@ fn run_announcing(
             ("name".to_string(), Value::String(graph.name.clone())),
             (
                 "dir".to_string(),
-                Value::String(request.dir.display().to_string()),
+                Value::String(if dir_sealed {
+                    String::new()
+                } else {
+                    request.dir.display().to_string()
+                }),
             ),
         ]
         .into_iter()
