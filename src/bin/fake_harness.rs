@@ -1078,7 +1078,16 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
         }
     }
     if shape == Shape::Stream {
-        emit(&json!({"type": "system", "subtype": "init", "session_id": session}));
+        let mut init = json!({"type": "system", "subtype": "init", "session_id": session});
+        // The account the turn runs under, as Claude Code's own init event
+        // names it: a sealed turn is held to it for the whole of the turn, not
+        // only at the handshake.
+        match std::env::var("FAKE_HARNESS_ACCOUNT").as_deref() {
+            Ok("subscription") => init["apiKeySource"] = json!("none"),
+            Ok(_) => init["apiKeySource"] = json!("ANTHROPIC_API_KEY"),
+            Err(_) => {}
+        }
+        emit(&init);
     }
     // A turn that is *talking* rather than working: its tree sleeps, so the only
     // evidence it is alive is the words it streams. The pair with `fake:hang`

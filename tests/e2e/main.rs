@@ -47,6 +47,8 @@ mod interrupt;
 // The journeys drive a POSIX-shell `oneharness_bin` wrapper; see the module.
 #[cfg(unix)]
 mod continues;
+#[cfg(unix)]
+mod sealed;
 // The idle-compaction journeys drive the same POSIX-shell `oneharness_bin`
 // wrapper `continues` does, for the same reason.
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] on the terms
