@@ -29,7 +29,7 @@ use oneharness_core::domain::config::FileConfig;
 use oneharness_core::io::confidentiality::{Domain, LiveArea, SealedRef};
 use serde_json::{Map, Value};
 
-use crate::config::{ConfigRef, GraphConfig, JudgeSide, Member};
+use crate::config::{ConfigRef, DomainName, GraphConfig, JudgeSide, Member};
 use crate::error::Error;
 use crate::event::{Artifact, EventKind};
 use crate::resolve::Resolver;
@@ -48,12 +48,29 @@ pub const READER: &str = "oneagentgraph";
 /// The domain oneharness's own environment override names, read exactly as
 /// oneharness reads it — through its `from_env`, never by naming the variable
 /// here.
-pub(crate) fn ambient() -> Option<String> {
-    oneharness_core::domain::config::from_env(|name| std::env::var(name).ok())
-        .ok()
-        .flatten()
+///
+/// # Errors
+///
+/// oneharness's own refusal of an environment override it cannot read: a
+/// process whose domain cannot be read is not shown to be outside one.
+pub(crate) fn ambient() -> Result<Option<DomainName>, Error> {
+    let named = oneharness_core::domain::config::from_env(|name| std::env::var(name).ok())
+        .map_err(|why| {
+            Error::InvalidConfig(format!(
+                "oneharness's environment overrides could not be read, so no member can be \
+                 shown to hold one domain: {why}"
+            ))
+        })?
         .and_then(|config| config.domain)
-        .filter(|domain| !domain.is_empty())
+        .filter(|domain| !domain.is_empty());
+    named.map(domain_name).transpose()
+}
+
+/// `name` as oneharness's own domain name, or the refusal of one that is not.
+fn domain_name(name: String) -> Result<DomainName, Error> {
+    DomainName::try_from(name.clone()).map_err(|_| {
+        Error::InvalidConfig(format!("{name:?} is not a domain name oneharness accepts"))
+    })
 }
 
 /// One harness side of a member: what a refusal calls it, and the config it
@@ -127,7 +144,7 @@ fn own_config(
 /// opened from.
 pub(crate) struct Resolved {
     /// The domain the member is sealed in, or `None` for an unsealed one.
-    pub(crate) domain: Option<String>,
+    pub(crate) domain: Option<DomainName>,
     /// The worker side's own configuration, which is where the domain's
     /// declaration is read from when the member is sealed.
     worker: FileConfig,
@@ -145,14 +162,17 @@ pub(crate) fn resolve(
         .members
         .get(name)
         .ok_or_else(|| Error::InvalidConfig(format!("this graph has no member called {name:?}")))?;
-    let field = member.domain().map(str::to_string);
-    let ambient = ambient();
+    let field = member
+        .domain()
+        .map(|field| domain_name(field.to_string()))
+        .transpose()?;
+    let ambient = ambient()?;
     if let (Some(field), Some(ambient)) = (&field, &ambient) {
         if field != ambient {
             return Err(Error::InvalidConfig(format!(
-                "member {name:?}: `domain` names {field:?}, but this process runs inside domain \
-                 {ambient:?} and every member it runs is sealed there — one process holds one \
-                 domain"
+                "member {name:?}: `domain` names {:?}, but this process runs inside domain {:?} \
+                 and every member it runs is sealed there — one process holds one domain",
+                &**field, &**ambient
             )));
         }
     }
@@ -168,7 +188,13 @@ pub(crate) fn resolve(
             (side.name, config)
         })
         .collect();
-    let named = |config: &FileConfig| config.domain.clone().filter(|domain| !domain.is_empty());
+    let named = |config: &FileConfig| {
+        config
+            .domain
+            .clone()
+            .filter(|domain| !domain.is_empty())
+            .and_then(|domain| DomainName::try_from(domain).ok())
+    };
     let sealed = field.is_some()
         || ambient.is_some()
         || read
@@ -191,8 +217,9 @@ pub(crate) fn resolve(
         if let (Some(field), Some(own)) = (&field, &own) {
             if field != own {
                 return Err(Error::InvalidConfig(format!(
-                    "member {name:?}: `domain` names {field:?}, but side {side}'s own oneharness \
-                     configuration names domain {own:?} — a member is sealed in one domain"
+                    "member {name:?}: `domain` names {:?}, but side {side}'s own oneharness \
+                     configuration names domain {:?} — a member is sealed in one domain",
+                    &**field, &**own
                 )));
             }
         }
@@ -221,8 +248,9 @@ pub(crate) fn resolve(
             .position(|judge| matches!(judge, JudgeSide::Llmlint(_)))
         {
             return Err(Error::InvalidConfig(format!(
-                "member {name:?} is sealed in domain {domain:?} and refuses llmlint side {}: it \
+                "member {name:?} is sealed in domain {:?} and refuses llmlint side {}: it \
                  selects its own harness, so it cannot be sealed",
+                &**domain,
                 crate::invoke::judge_file_label(&member.judge, index)
             )));
         }
@@ -236,7 +264,7 @@ pub(crate) fn member_domain(
     graph: &GraphConfig,
     member: &str,
     graph_dir: Option<&Path>,
-) -> Result<Option<String>, Error> {
+) -> Result<Option<DomainName>, Error> {
     resolve(graph, member, graph_dir, &mut Resolver::new()).map(|resolved| resolved.domain)
 }
 
@@ -251,9 +279,9 @@ pub(crate) fn member_domain(
 pub fn validate(
     graph: &GraphConfig,
     graph_dir: Option<&Path>,
-) -> Result<std::collections::BTreeMap<String, Option<String>>, Error> {
+) -> Result<std::collections::BTreeMap<String, Option<DomainName>>, Error> {
     let mut resolver = Resolver::new();
-    let domains: std::collections::BTreeMap<String, Option<String>> = graph
+    let domains: std::collections::BTreeMap<String, Option<DomainName>> = graph
         .members
         .keys()
         .map(|name| {
@@ -279,6 +307,7 @@ pub fn validate(
         if let Some((sibling, _)) = domains.iter().find(|(other, sealed)| {
             *other != name && sealed.as_ref() == Some(domain) && !graph.is_background(other)
         }) {
+            let domain = &**domain;
             return Err(Error::InvalidConfig(format!(
                 "member {name:?} is a background paced conversation sealed in domain \
                  {domain:?}, and foreground member {sibling:?} is sealed there too: sealed \
@@ -321,6 +350,7 @@ fn unique_id(prefix: &str) -> String {
 /// One sealed member's hold on its domain: the live area it runs in, the
 /// scratch inside it, and the store its full text is kept in.
 pub struct Seal {
+    name: DomainName,
     domain: Domain,
     live: LiveArea,
     /// Whether this process opened the area, and so closes it.
@@ -357,11 +387,12 @@ impl Seal {
         };
         let refused = |kind: &str| {
             Error::InvalidConfig(format!(
-                "member {member:?} cannot use domain {name:?}: {kind}"
+                "member {member:?} cannot use domain {:?}: {kind}",
+                &**name
             ))
         };
         let mut config = resolved.worker.clone();
-        config.domain = Some(name.clone());
+        config.domain = Some(name.to_string());
         let domain = Domain::from_config(&config)
             .map_err(|error| refused(failure(&error)))?
             .ok_or_else(|| refused("invalid"))?;
@@ -388,6 +419,7 @@ impl Seal {
             return Err(refused("io"));
         }
         Ok(Some(Arc::new(Self {
+            name: name.clone(),
             domain,
             live,
             owned,
@@ -398,8 +430,8 @@ impl Seal {
 
     /// The domain's name — the label every outward payload carries.
     #[must_use]
-    pub fn name(&self) -> &str {
-        self.domain.name()
+    pub fn name(&self) -> &DomainName {
+        &self.name
     }
 
     /// The member's scratch, inside the live area: where its resolved configs
@@ -451,12 +483,11 @@ impl Seal {
     }
 
     /// Read back the text [`keep_outside`] stored under `reference`.
-    pub(crate) fn read_text(&self, reference: &str) -> Option<String> {
-        let reference: SealedRef = reference.parse().ok()?;
+    pub(crate) fn read_text(&self, reference: &SealedRef) -> Option<String> {
         let bytes = self
             .domain
             .store()
-            .and_then(|store| store.get(&reference, READER))
+            .and_then(|store| store.get(reference, READER))
             .ok()?;
         String::from_utf8(bytes).ok()
     }
@@ -472,7 +503,7 @@ impl Seal {
             Turn::Open { address } => {
                 *held = Some(address.clone());
                 Turn::Sealed {
-                    domain: self.name().to_string(),
+                    domain: self.name.clone(),
                 }
             }
             Turn::Unavailable { reason } => {
@@ -561,7 +592,7 @@ pub const NO_LEVER: &str = "the sealed member opened no controllable turn";
 /// live area and this process is not told where that is. `None` when the domain
 /// is not declared there or its key is unavailable; nothing is written anywhere
 /// then.
-pub(crate) fn keep_outside(domain: &str, what: &str, text: &str) -> Option<SealedRef> {
+pub(crate) fn keep_outside(domain: &DomainName, what: &str, text: &str) -> Option<SealedRef> {
     use oneharness_core::domain::config::merge;
     let start = std::env::current_dir().ok()?;
     let config = oneharness_core::io::config::load_layers(&[], false, &start)
@@ -570,7 +601,7 @@ pub(crate) fn keep_outside(domain: &str, what: &str, text: &str) -> Option<Seale
         .fold(FileConfig::default(), |config, (_, layer)| {
             merge(config, layer)
         });
-    let declaration = config.domains.get(domain)?.clone();
+    let declaration = config.domains.get(&**domain)?.clone();
     Domain::new(domain.to_string(), declaration)
         .ok()?
         .store()

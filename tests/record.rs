@@ -1305,7 +1305,8 @@ fn golden_controls() -> Vec<ControlRecord> {
         ControlRecord {
             schema_version: CONTROL_SCHEMA_VERSION,
             turn: Turn::Sealed {
-                domain: "acme".into(),
+                domain: oneagentgraph::config::DomainName::try_from("acme".to_string())
+                    .expect("a domain name"),
             },
             notes: None,
             supervisor: None,

@@ -269,7 +269,7 @@ pub struct Context<'a> {
     /// rather than a spawned `oneharness`, and anchors a command judge's
     /// program to the graph document's directory; `None` composes exactly what
     /// this module always has.
-    pub domain: Option<&'a str>,
+    pub domain: Option<&'a crate::config::DomainName>,
 }
 
 /// Build one member's invocation, resolving everything it names.
@@ -1007,7 +1007,11 @@ fn command_argv(command: &[String], context: &Context<'_>) -> Vec<String> {
 /// # Errors
 ///
 /// [`Error::InvalidConfig`] naming the kind and the side.
-pub(crate) fn refuse_unsealable(provider: &Value, domain: &str) -> Result<(), Error> {
+pub(crate) fn refuse_unsealable(
+    provider: &Value,
+    domain: &crate::config::DomainName,
+) -> Result<(), Error> {
+    let domain = &**domain;
     fn kind(block: &Value) -> &str {
         block.get("kind").and_then(Value::as_str).unwrap_or("")
     }
@@ -1167,7 +1171,7 @@ struct Side<'a> {
     /// The confidentiality domain the member is sealed in, written as the
     /// config's top-level `domain` so oneharness swaps this side's chain for
     /// its cleared twins.
-    domain: Option<&'a str>,
+    domain: Option<&'a crate::config::DomainName>,
 }
 
 /// Resolve one side's oneharness config, stamping this member's own values into
@@ -1231,7 +1235,7 @@ fn stamp_side(
         document["mode"] = toml_edit::value(mode);
     }
     if let Some(domain) = side.domain {
-        document["domain"] = toml_edit::value(domain);
+        document["domain"] = toml_edit::value(&**domain);
     }
     if let Some(scratch) = side.scratch {
         // oneharness's `[env]` is the environment it gives every harness process
@@ -2303,6 +2307,11 @@ mod tests {
         )
     }
 
+    /// The domain these tests seal a member in.
+    fn acme() -> crate::config::DomainName {
+        crate::config::DomainName::try_from("acme".to_string()).expect("a domain name")
+    }
+
     /// A sealed member's composed provider: every harness side runs through the
     /// linked engine (no `bin`), each side's resolved config names the domain,
     /// a command judge is the entry it always was with a relative program
@@ -2314,8 +2323,9 @@ mod tests {
         let scratch = dir.path().join("scratch");
         let agent: AgentSide =
             crate::yaml::from_str("oneharness_config: ./oneharness.toml\n").expect("a side");
+        let acme = acme();
         let sealed = Context {
-            domain: Some("acme"),
+            domain: Some(&acme),
             ..context(dir.path(), &scratch)
         };
         let compose_sealed = |document: &str| {
@@ -2359,13 +2369,13 @@ mod tests {
         let stamped =
             std::fs::read_to_string(scratch.join("judge-reviewer.toml")).expect("a config");
         assert!(stamped.contains("domain = \"acme\""), "{stamped}");
-        refuse_unsealable(&block, "acme").expect("a harness judge and command judges seal");
+        refuse_unsealable(&block, &acme).expect("a harness judge and command judges seal");
 
         // One harness judge alone is the single block, and it names no `bin`.
         let single = compose_sealed("judge: {oneharness_config: ./oneharness.toml}\n");
         assert_eq!(single["kind"], "oneharness");
         assert!(single.get("bin").is_none(), "{single}");
-        refuse_unsealable(&single, "acme").expect("a single harness judge seals");
+        refuse_unsealable(&single, &acme).expect("a single harness judge seals");
 
         // An unsealed member composes exactly what it always did.
         let unsealed = compose(
@@ -2400,7 +2410,7 @@ mod tests {
                 "judges": [{"kind": "oneharness", "judge_config": "judge.toml"}],
             }),
         ] {
-            let err = refuse_unsealable(&provider, "acme")
+            let err = refuse_unsealable(&provider, &acme())
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -2417,7 +2427,7 @@ mod tests {
                     {"kind": "llmlint", "label": "lint"},
                 ],
             }),
-            "acme",
+            &acme(),
         )
         .unwrap_err()
         .to_string();
@@ -2428,7 +2438,7 @@ mod tests {
                 "skill": {"kind": "oneharness"},
                 "judges": [{"kind": "llmlint"}],
             }),
-            "acme",
+            &acme(),
         )
         .unwrap_err()
         .to_string();

@@ -1098,15 +1098,15 @@ pub const FIRST_REQUIRED_SKILLS_VERSION: u32 = 13;
 /// never fail in.
 pub const FIRST_DOMAIN_VERSION: u32 = 14;
 
-/// Whether `name` is one a confidentiality domain may have: oneharness's own
-/// `[a-z0-9-]+`, which is also one safe path component — a sealed reference is
-/// `<domain>:<kind>/<id>`, and a live area is opened under the domain's root.
+/// A confidentiality domain's name: oneharness's own type, which is the one
+/// place the grammar of one is decided.
+pub use oneharness_core::domain::config::DomainName;
+
+/// Whether `name` is one a confidentiality domain may have — asked of
+/// oneharness's own [`DomainName`], never of a copy of its grammar kept here.
 #[must_use]
 pub fn is_domain_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    DomainName::try_from(name.to_string()).is_ok()
 }
 
 /// The confidentiality domain member `member` of `graph` is sealed in, or
@@ -1138,7 +1138,7 @@ pub fn member_domain(
     graph: &GraphConfig,
     member: &str,
 ) -> Result<Option<String>, crate::error::Error> {
-    crate::sealed::member_domain(graph, member, None)
+    crate::sealed::member_domain(graph, member, None).map(|domain| domain.map(String::from))
 }
 
 /// Whether `name` is one a member may have.
@@ -1492,8 +1492,7 @@ pub fn validate(graph: &GraphConfig) -> Result<(), crate::error::Error> {
             }
             if !is_domain_name(domain) {
                 return Err(Error::InvalidConfig(format!(
-                    "member {name:?}: `domain` {domain:?} is not a domain name — one is lowercase \
-                     letters, digits and hyphens"
+                    "member {name:?}: `domain` {domain:?} is not a domain name oneharness accepts"
                 )));
             }
         }

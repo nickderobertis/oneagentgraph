@@ -492,7 +492,7 @@ fn preflight(
     for (name, member) in &graph.members {
         let member_scratch = scratch.path().join(name);
         let context = oneagentgraph::invoke::Context {
-            domain: domains.get(name).and_then(Option::as_deref),
+            domain: domains.get(name).and_then(Option::as_ref),
             dir: Path::new("."),
             scratch: &member_scratch,
             graph_dir: document.base_dir.as_deref(),
@@ -670,7 +670,7 @@ fn publish(
     member: &str,
     input_bytes: u64,
     reason: Option<String>,
-    sealed: Option<&(String, oneagentgraph::event::InterruptOutcome)>,
+    sealed: Option<&(config::DomainName, oneagentgraph::event::InterruptOutcome)>,
 ) {
     let emitter = Emitter::new(
         format!("{run_id}-interrupt-{}", std::process::id()),

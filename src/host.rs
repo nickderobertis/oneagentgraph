@@ -48,10 +48,6 @@ const SPEC_FILE: &str = "host.json";
 /// hosting the graph is not itself one — a program embedding this library.
 pub const BIN_ENV: &str = "ONEAGENTGRAPH_BIN";
 
-/// The key of the one line a hosted member prints that is not an envelope: how
-/// its run came out.
-const OUTCOME_KEY: &str = "oneagentgraph-member-outcome";
-
 /// Everything a hosted member's process needs to rebuild and run its member:
 /// the run's own request, narrowed to one member of one run.
 ///
@@ -66,50 +62,45 @@ pub struct Spec {
     pub task: Option<String>,
     /// The directory the graph works in.
     pub dir: PathBuf,
-    /// The run's `--set` overrides, as `(path, value)`.
-    pub overrides: Vec<(String, String)>,
-    /// The run's `--label`s, as `(key, value)`.
-    pub labels: Vec<(String, String)>,
+    /// The run's `--set` overrides, each held to what a `--set` is held to.
+    pub overrides: Vec<crate::run::Override>,
+    /// The run's `--label`s, each held to what a `--label` is held to.
+    pub labels: Vec<crate::run::Label>,
     /// The run store.
     pub state_dir: PathBuf,
     /// The `oneharness` the run names.
     pub oneharness_bin: String,
     /// The run this member belongs to.
-    pub run_id: String,
+    pub run_id: crate::run::RunId,
     /// The member to run.
-    pub member: String,
+    pub member: crate::run::MemberName,
     /// The earlier run a continuing run names, and its compaction threshold.
-    pub continues: Option<(String, Option<u64>)>,
+    pub continues: Option<crate::run::Continues>,
 }
 
 impl Spec {
     /// The spec of `member` of the run `request` describes.
-    pub(crate) fn of(request: &crate::run::Request, run_id: &str, member: &str) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Whatever refused `member` as a member's name.
+    pub(crate) fn of(
+        request: &crate::run::Request,
+        run_id: &crate::run::RunId,
+        member: Result<crate::run::MemberName, Error>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
             graph: request.graph.0.clone(),
             task: request.task.clone(),
             dir: request.dir.clone(),
-            overrides: request
-                .overrides
-                .iter()
-                .map(|set| (set.path().to_string(), set.value().to_string()))
-                .collect(),
-            labels: request
-                .labels
-                .iter()
-                .map(|label| (label.key().to_string(), label.value().to_string()))
-                .collect(),
+            overrides: request.overrides.clone(),
+            labels: request.labels.clone(),
             state_dir: request.state_dir.clone(),
             oneharness_bin: request.oneharness_bin.clone(),
-            run_id: run_id.to_string(),
-            member: member.to_string(),
-            continues: request.continues.as_ref().map(|continues| {
-                (
-                    continues.run.as_str().to_string(),
-                    continues.compact_above_tokens,
-                )
-            }),
-        }
+            run_id: run_id.clone(),
+            member: member?,
+            continues: request.continues.clone(),
+        })
     }
 }
 
@@ -150,33 +141,57 @@ fn ended(status: Option<std::process::ExitStatus>) -> Outcome {
     })
 }
 
+/// How a hosted member's run came out, as the one line it prints says it: a
+/// closed set, so a line naming anything else is no outcome at all and the
+/// member is answered for by how its process ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "lowercase", deny_unknown_fields)]
+enum Said {
+    Settled,
+    Incomplete,
+    Died {
+        /// The liveness rule that fired, by its name on the wire.
+        rule: String,
+        /// The death's payload, already its outward shape.
+        died: MemberDied,
+    },
+    Unstartable,
+}
+
+/// The line a hosted member prints for how it came out, and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OutcomeLine {
+    #[serde(rename = "oneagentgraph-member-outcome")]
+    said: Said,
+}
+
 /// How a hosted member's run came out, read off the line it printed.
-fn outcome_of(line: &Value) -> Option<Outcome> {
-    let said = line.get(OUTCOME_KEY)?;
-    Some(match said.get("outcome").and_then(Value::as_str)? {
-        "settled" => Outcome::Settled,
-        "incomplete" => Outcome::Incomplete,
-        "died" => Outcome::Died(Death {
-            rule: Rule::named(said.get("rule").and_then(Value::as_str)?)?,
-            payload: serde_json::from_value(said.get("died")?.clone()).ok()?,
+fn outcome_of(line: &str) -> Option<Outcome> {
+    let OutcomeLine { said } = serde_json::from_str(line).ok()?;
+    Some(match said {
+        Said::Settled => Outcome::Settled,
+        Said::Incomplete => Outcome::Incomplete,
+        Said::Died { rule, died } => Outcome::Died(Death {
+            rule: Rule::named(&rule)?,
+            payload: died,
         }),
-        _ => Outcome::Unstartable(crate::sealed::UNSTARTABLE.to_string()),
+        Said::Unstartable => Outcome::Unstartable(crate::sealed::UNSTARTABLE.to_string()),
     })
 }
 
 /// The line a hosted member prints for `outcome`.
 fn outcome_line(outcome: &Outcome) -> String {
     let said = match outcome {
-        Outcome::Settled => serde_json::json!({"outcome": "settled"}),
-        Outcome::Incomplete => serde_json::json!({"outcome": "incomplete"}),
-        Outcome::Died(death) => serde_json::json!({
-            "outcome": "died",
-            "rule": death.rule.as_str(),
-            "died": death.payload,
-        }),
-        Outcome::Unstartable(_) => serde_json::json!({"outcome": "unstartable"}),
+        Outcome::Settled => Said::Settled,
+        Outcome::Incomplete => Said::Incomplete,
+        Outcome::Died(death) => Said::Died {
+            rule: death.rule.as_str().to_string(),
+            died: death.payload.clone(),
+        },
+        Outcome::Unstartable(_) => Said::Unstartable,
     };
-    serde_json::json!({ OUTCOME_KEY: said }).to_string()
+    serde_json::to_string(&OutcomeLine { said }).unwrap_or_default()
 }
 
 /// Run the sealed member whose state directory is `state` in a process of its
@@ -195,9 +210,17 @@ pub(crate) fn run(seal: &Seal, spec: &Spec, emitter: &Emitter) -> Outcome {
     let written = serde_json::to_vec(spec)
         .map_err(|err| err.to_string())
         .and_then(|bytes| std::fs::write(&spec_path, bytes).map_err(|err| err.to_string()));
+    // llmlint: ignore-block[changed_behavior_has_e2e] no graph, task or config
+    // reaches this arm: it is the member's own scratch, inside a live area this
+    // run opened moments ago, becoming unwritable — a host failure, and a
+    // journey would have to revoke a live run's directory from under it. What
+    // it decides is the safe direction, a member reported unstartable with
+    // nothing started. Its sibling, a process that cannot be started, is driven
+    // by `tests/e2e/sealed.rs`.
     if let Err(why) = written {
         return unstartable(&format!("cannot write the hosted member's spec: {why}"));
     }
+    // llmlint: ignore-end[changed_behavior_has_e2e]
     let mut child = match Command::new(program())
         .arg(VERB)
         .arg(&spec_path)
@@ -223,14 +246,11 @@ pub(crate) fn run(seal: &Seal, spec: &Spec, emitter: &Emitter) -> Outcome {
             .lines()
             .map_while(Result::ok)
         {
-            let Ok(read) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if let Some(said) = outcome_of(&read) {
+            if let Some(said) = outcome_of(&line) {
                 outcome = Some(said);
                 continue;
             }
-            relay(&read, emitter);
+            relay(&line, spec.member.as_str(), emitter);
         }
     }
     let status = child.wait().ok();
@@ -257,25 +277,28 @@ pub(crate) fn run(seal: &Seal, spec: &Spec, emitter: &Emitter) -> Outcome {
 
 /// Publish one envelope a hosted member printed, under this process's own
 /// stream and through its own emitter's rule.
-fn relay(envelope: &Value, emitter: &Emitter) {
-    let Some(kind) = envelope
-        .get("kind")
-        .and_then(Value::as_str)
-        .and_then(EventKind::from_wire)
-    else {
+///
+/// What a child prints is input like any other. A line is published only when
+/// it reads as an envelope of the stack's shape, names a kind this build
+/// publishes for a **member** — the graph's own two kinds are the parent's to
+/// say, never a member's — and is labelled for the member this process was
+/// started for. Anything else is dropped. What survives is then held to
+/// [`crate::sealed::outward`] by the emitter it is published through, which
+/// keeps only the fields that kind names.
+fn relay(line: &str, member: &str, emitter: &Emitter) {
+    let Ok(envelope) = serde_json::from_str::<crate::event::Envelope>(line) else {
         return;
     };
-    let payload = envelope
-        .get("payload")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let artifacts: Vec<Artifact> = envelope
-        .get("artifacts")
-        .cloned()
-        .and_then(|artifacts| serde_json::from_value(artifacts).ok())
-        .unwrap_or_default();
-    emitter.emit_with(kind, payload, artifacts);
+    let Some(kind) = EventKind::from_wire(envelope.kind.as_str()) else {
+        return;
+    };
+    if matches!(kind, EventKind::GraphStarted | EventKind::GraphSettled)
+        || envelope.labels.member.as_deref() != Some(member)
+    {
+        return;
+    }
+    let artifacts: Vec<Artifact> = envelope.artifacts;
+    emitter.emit_with(kind, envelope.payload, artifacts);
 }
 
 /// The hidden `member-host` verb: run the one member `spec_path` names, inside
@@ -310,27 +333,70 @@ mod tests {
     #[test]
     fn an_outcome_crosses_the_process_boundary_as_its_classification() {
         for outcome in [Outcome::Settled, Outcome::Incomplete] {
-            let line: Value = serde_json::from_str(&outcome_line(&outcome)).unwrap();
-            assert_eq!(outcome_of(&line), Some(outcome));
+            assert_eq!(outcome_of(&outcome_line(&outcome)), Some(outcome));
         }
         let died = ended(None);
-        let line: Value = serde_json::from_str(&outcome_line(&died)).unwrap();
-        assert_eq!(outcome_of(&line), Some(died));
+        assert_eq!(outcome_of(&outcome_line(&died)), Some(died));
         // Why a member could not start is prose, and prose stays in the domain.
-        let line: Value =
-            serde_json::from_str(&outcome_line(&Outcome::Unstartable("/root/key".into()))).unwrap();
+        let line = outcome_line(&Outcome::Unstartable("/root/key".into()));
         assert_eq!(
             outcome_of(&line),
             Some(Outcome::Unstartable(crate::sealed::UNSTARTABLE.to_string()))
         );
-        assert!(!line.to_string().contains("/root/key"));
+        assert!(!line.contains("/root/key"));
     }
 
     #[test]
-    fn a_line_that_is_no_outcome_is_not_read_as_one() {
-        assert_eq!(
-            outcome_of(&serde_json::json!({"kind": "turn-started"})),
-            None
-        );
+    fn a_line_that_is_no_outcome_this_build_knows_is_not_read_as_one() {
+        for line in [
+            r#"{"kind": "turn-started"}"#,
+            r#"{"oneagentgraph-member-outcome": {"outcome": "triumphant"}}"#,
+            r#"{"oneagentgraph-member-outcome": {"outcome": "died", "rule": "no-such-rule", "died": {"rule": "x", "cause": "other", "detail": ""}}}"#,
+            r#"{"oneagentgraph-member-outcome": {"outcome": "settled", "extra": 1}}"#,
+            "not json",
+        ] {
+            assert_eq!(outcome_of(line), None, "{line}");
+        }
+    }
+
+    /// Only an envelope of a member kind, labelled for the hosted member, is
+    /// published; a graph kind, another member's envelope and a line that is no
+    /// envelope are dropped.
+    #[test]
+    fn only_the_hosted_members_own_envelopes_are_relayed() {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Recorder(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Recorder {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("recorder").extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let child = Recorder::default();
+        let printed = Emitter::new("run-1", Box::new(child.clone()));
+        let labelled =
+            |member: &str| printed.with_labels(crate::member::labels("run-1", member, None));
+        labelled("two").emit(EventKind::MemberHeartbeat, serde_json::Map::new());
+        labelled("other").emit(EventKind::MemberHeartbeat, serde_json::Map::new());
+        labelled("two").emit(EventKind::GraphSettled, serde_json::Map::new());
+        let lines = String::from_utf8(child.0.lock().expect("recorder").clone()).expect("utf-8");
+
+        let parent = Recorder::default();
+        let emitter = Emitter::new("run-1", Box::new(parent.clone())).sealed_in("acme");
+        for line in lines.lines().chain(["not an envelope", "{}"]) {
+            relay(line, "two", &emitter);
+        }
+        let relayed = String::from_utf8(parent.0.lock().expect("recorder").clone()).expect("utf-8");
+        let kinds: Vec<Value> = relayed
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("an envelope"))
+            .collect();
+        assert_eq!(kinds.len(), 1, "{relayed}");
+        assert_eq!(kinds[0]["kind"], "member-heartbeat");
+        assert_eq!(kinds[0]["payload"]["domain"], "acme");
     }
 }

@@ -332,7 +332,8 @@ pub struct Request {
 /// (`<state_dir>/<run>/members/<member>/control.json`), which holds the worker
 /// address onejudge reported, and continues that conversation when the address
 /// was filed under this run's own directory — see [`crate::continuation`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Continues {
     /// The earlier run.
     pub run: RunId,
@@ -395,8 +396,23 @@ pub enum CancelMode {
 /// read outside that directory entirely. Parsing at the boundary is what makes
 /// that unrepresentable, and the alphabet is the one a graph's own member names
 /// are held to, so a name this refuses is one no graph could have declared.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct MemberName(String);
+
+impl TryFrom<String> for MemberName {
+    type Error = Error;
+
+    fn try_from(name: String) -> Result<Self, Error> {
+        Self::parse(&name)
+    }
+}
+
+impl From<MemberName> for String {
+    fn from(name: MemberName) -> Self {
+        name.0
+    }
+}
 
 impl MemberName {
     /// One `MEMBER` argument, parsed.
@@ -767,7 +783,8 @@ impl<'de> Deserialize<'de> for RunId {
 /// it names a field of the graph document, and one that names nothing refuses
 /// the run. A `(String, String)` in the public request would let a caller hand
 /// in an unparsed pair and reach the same code by another door.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Override {
     /// The dotted path into the graph document.
     path: String,
@@ -775,16 +792,47 @@ pub struct Override {
     value: String,
 }
 
+impl TryFrom<String> for Override {
+    type Error = Error;
+
+    /// One `PATH=VALUE`, held to what [`parse_set`] holds a `--set` to.
+    fn try_from(raw: String) -> Result<Self, Error> {
+        parse_set(&raw)
+    }
+}
+
+impl From<Override> for String {
+    fn from(set: Override) -> Self {
+        format!("{}={}", set.path, set.value)
+    }
+}
+
 /// One `--label k=v`, parsed.
 ///
 /// A type for the same reason: the key lands in an envelope's flattened labels,
 /// and which keys are usable there is decided once, here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Label {
     /// The label key.
     key: String,
     /// Its value.
     value: String,
+}
+
+impl TryFrom<String> for Label {
+    type Error = Error;
+
+    /// One `k=v`, held to what [`parse_label`] holds a `--label` to.
+    fn try_from(raw: String) -> Result<Self, Error> {
+        parse_label(&raw)
+    }
+}
+
+impl From<Label> for String {
+    fn from(label: Label) -> Self {
+        format!("{}={}", label.key, label.value)
+    }
 }
 
 impl Override {
@@ -1456,7 +1504,8 @@ fn run_announcing(
         if let Some(seal) = &seal {
             let host = seal
                 .owned()
-                .then(|| crate::host::Spec::of(request, run_id.as_str(), name));
+                .then(|| crate::host::Spec::of(request, &run_id, MemberName::parse(name)))
+                .transpose()?;
             seals.register(&scratch, Arc::clone(seal), host, &request.oneharness_bin);
         }
         let context = Context {
@@ -1901,14 +1950,14 @@ fn member_emitter(emitter: &Emitter, name: &str, persona: Option<&str>, scratch:
 /// declared clock silently missing.
 fn refuse_what_a_hosted_member_cannot_do(
     graph: &GraphConfig,
-    domains: &BTreeMap<String, Option<String>>,
+    domains: &BTreeMap<String, Option<crate::config::DomainName>>,
     judging: Option<&crate::judge_only::Judging>,
 ) -> Result<(), Error> {
-    if crate::sealed::ambient().is_some() {
+    if crate::sealed::ambient()?.is_some() {
         return Ok(());
     }
     for (name, member) in &graph.members {
-        let Some(domain) = domains.get(name).and_then(Option::as_deref) else {
+        let Some(domain) = domains.get(name).and_then(|domain| domain.as_deref()) else {
             continue;
         };
         let cannot = if judging.is_some_and(|judging| judging.member.as_str() == name) {
@@ -1956,17 +2005,9 @@ pub(crate) fn host_member(
     let mut resolver = Resolver::new();
     let reference = crate::config::ConfigRef(spec.graph.clone());
     let graph_document = resolver.resolve(&reference, None)?.clone();
-    let overrides: Vec<Override> = spec
-        .overrides
-        .iter()
-        .map(|(path, value)| Override {
-            path: path.clone(),
-            value: value.clone(),
-        })
-        .collect();
     let graph = read_graph(&graph_document.content, &spec.graph, |parsed| {
         apply_background_env(parsed, env)?;
-        apply_overrides(parsed, &overrides)
+        apply_overrides(parsed, &spec.overrides)
     })?;
     crate::config::validate(&graph)?;
     let name = spec.member.as_str();
@@ -1974,7 +2015,7 @@ pub(crate) fn host_member(
         .members
         .get(name)
         .ok_or_else(|| Error::InvalidConfig(format!("this graph has no member called {name:?}")))?;
-    let run_id = RunId::parse(&spec.run_id)?;
+    let run_id = &spec.run_id;
     let graph_dir = graph_document.base_dir.as_deref();
     let resolved = crate::sealed::resolve(&graph, name, graph_dir, &mut resolver)?;
     let seal = crate::sealed::Seal::enter(name, &resolved)?
@@ -1984,7 +2025,7 @@ pub(crate) fn host_member(
                 "member {name:?} was started as a hosted member outside its domain's live area"
             ))
         })?;
-    let scratch = spec.state_dir.join(&run_id).join(MEMBERS_DIR).join(name);
+    let scratch = spec.state_dir.join(run_id).join(MEMBERS_DIR).join(name);
     let mut seals = crate::sealed::Registered::of_a_hosted_member();
     seals.register(&scratch, Arc::clone(&seal), None, &spec.oneharness_bin);
     let context = Context {
@@ -2000,14 +2041,14 @@ pub(crate) fn host_member(
         background: graph.is_background(name),
     };
     let mut invocation = invoke::build(member, &context, &mut resolver)?;
-    if let (Some((from_run, compact_above_tokens)), invoke::Launch::Judge(launch)) =
+    if let (Some(continues), invoke::Launch::Judge(launch)) =
         (&spec.continues, &mut invocation.launch)
     {
         launch.continuation = Some(crate::continuation::Continuation {
-            member: MemberName::parse(name)?,
-            from_run: RunId::parse(from_run)?,
+            member: spec.member.clone(),
+            from_run: continues.run.clone(),
             state_dir: spec.state_dir.clone(),
-            compact_above_tokens: *compact_above_tokens,
+            compact_above_tokens: continues.compact_above_tokens,
             oneharness_bin: spec.oneharness_bin.clone(),
         });
     }
@@ -2022,7 +2063,7 @@ pub(crate) fn host_member(
             extra: spec
                 .labels
                 .iter()
-                .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                .map(|label| (label.key.clone(), Value::String(label.value.clone())))
                 .collect(),
             ..crate::event::Labels::default()
         },

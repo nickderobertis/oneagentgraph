@@ -132,7 +132,7 @@ pub enum Turn {
     /// [`interrupt`].
     Sealed {
         /// The domain the member is sealed in.
-        domain: String,
+        domain: crate::config::DomainName,
     },
 }
 
@@ -701,7 +701,7 @@ struct Request {
     /// Where the redirection is kept in the domain's store; absent for an
     /// interrupt that only stops the turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    input: Option<String>,
+    input: Option<oneharness_core::io::confidentiality::SealedRef>,
 }
 
 /// What became of one filed [`Request`]: a classification and nothing else.
@@ -746,7 +746,11 @@ impl Delivery {
 /// The domain a run recorded `member` as sealed in, when it did — what tells
 /// the `interrupt` verb to publish a classification rather than a reason.
 #[must_use]
-pub fn sealed_domain(state_dir: &Path, run_id: &RunId, member: &MemberName) -> Option<String> {
+pub fn sealed_domain(
+    state_dir: &Path,
+    run_id: &RunId,
+    member: &MemberName,
+) -> Option<crate::config::DomainName> {
     let scratch = state_dir
         .join(run_id)
         .join(MEMBERS_DIR)
@@ -779,7 +783,7 @@ fn request_id() -> String {
 /// config discovery, where the host declares its domains — and a request naming
 /// it by reference is filed for the run, which is inside the domain and runs
 /// the delivery itself.
-fn relay(scratch: &Path, domain: &str, input: Option<&str>) -> Delivery {
+fn relay(scratch: &Path, domain: &crate::config::DomainName, input: Option<&str>) -> Delivery {
     use crate::event::InterruptOutcome;
     let desk = scratch.join(DESK_DIR);
     // Nobody is there to answer: the member is between firings, or its run is
@@ -789,7 +793,7 @@ fn relay(scratch: &Path, domain: &str, input: Option<&str>) -> Delivery {
     }
     let reference = match input {
         Some(text) => match crate::sealed::keep_outside(domain, "interrupt-input", text) {
-            Some(reference) => Some(reference.to_string()),
+            Some(reference) => Some(reference),
             None => return Delivery::sealed(InterruptOutcome::Failed),
         },
         None => None,
@@ -807,6 +811,16 @@ fn relay(scratch: &Path, domain: &str, input: Option<&str>) -> Delivery {
     if !written {
         return Delivery::sealed(InterruptOutcome::Failed);
     }
+    // llmlint: ignore-block[changed_behavior_has_e2e] the arms below are what a
+    // run that stops answering mid-request decides, and no journey can stage
+    // one: the run under test answers every request it is alive for, and one
+    // that is killed takes its marker's meaning with it. They are driven where
+    // the far end can be played — `tests::a_sealed_members_interrupt_is_
+    // answered_by_the_run_that_holds_it` answers a filed request with a valid
+    // classification, with an answer this build cannot read, and by leaving —
+    // and the deadline itself is the note seam's own thirty seconds, which a
+    // test would have to sit out to see. The served and unserved paths a caller
+    // actually meets are `tests/e2e/sealed.rs`'s interrupt journeys.
     let deadline = std::time::Instant::now() + RELAY_DEADLINE;
     loop {
         if let Ok(raw) = crate::run::read_whole(&answer) {
@@ -829,6 +843,7 @@ fn relay(scratch: &Path, domain: &str, input: Option<&str>) -> Delivery {
         }
         std::thread::sleep(DESK_TICK);
     }
+    // llmlint: ignore-end[changed_behavior_has_e2e]
 }
 
 /// The run's end of a sealed member's interrupts: for as long as it is held,
@@ -901,7 +916,7 @@ fn serve_filed(desk: &Path, seal: &crate::sealed::Seal, bin: &str) {
         let _ = std::fs::remove_file(entry.path());
         let outcome = match serde_json::from_str::<Request>(&raw) {
             Ok(request) if request.schema_version == DESK_SCHEMA_VERSION => {
-                deliver_sealed(seal, bin, request.input.as_deref())
+                deliver_sealed(seal, bin, request.input.as_ref())
             }
             _ => crate::event::InterruptOutcome::Invalid,
         };
@@ -922,9 +937,18 @@ fn serve_filed(desk: &Path, seal: &crate::sealed::Seal, bin: &str) {
 fn deliver_sealed(
     seal: &crate::sealed::Seal,
     bin: &str,
-    input: Option<&str>,
+    input: Option<&oneharness_core::io::confidentiality::SealedRef>,
 ) -> crate::event::InterruptOutcome {
     use crate::event::InterruptOutcome;
+    // llmlint: ignore-block[changed_behavior_has_e2e] neither arm is one a
+    // caller of `oneagentgraph interrupt` can reach by asking: the reference is
+    // the one this build's own verb stored a moment earlier, so it reads back
+    // unless the domain's store was changed under a live run; and a desk is
+    // open only while the member's engine runs, which records the turn's
+    // address before it starts one. Both decide the safe direction — nothing is
+    // delivered, and the answer says which. The outcomes a caller does meet —
+    // delivered, failed, and a member with nobody serving — are
+    // `tests/e2e/sealed.rs`'s interrupt journeys.
     let text = match input {
         Some(reference) => match seal.read_text(reference) {
             Some(text) => Some(text),
@@ -935,6 +959,7 @@ fn deliver_sealed(
     let Some(address) = seal.turn() else {
         return InterruptOutcome::NoTurn;
     };
+    // llmlint: ignore-end[changed_behavior_has_e2e]
     let mut env = seal.child_env();
     // The interrupt process reads its configuration by discovery, and a sealed
     // one refuses a domain it cannot find declared: the member's own resolved
@@ -1229,6 +1254,115 @@ mod tests {
                     if reason.contains("oneagentgraph-no-such-oneharness")),
                 "a binary that is not there was not reported as a failed delivery: {delivery:?}"
             );
+        }
+    }
+
+    /// The domain these tests address a sealed member in.
+    fn acme() -> crate::config::DomainName {
+        crate::config::DomainName::try_from("acme".to_string()).expect("a domain name")
+    }
+
+    /// A desk somebody is serving, and whatever answers the one request filed
+    /// at it with `answer`.
+    fn served(
+        answer: impl FnOnce(&Path, &Path) + Send + 'static,
+    ) -> (tempfile::TempDir, std::thread::JoinHandle<()>) {
+        let scratch = tempfile::tempdir().expect("a scratch");
+        let desk = scratch.path().join(DESK_DIR);
+        std::fs::create_dir_all(&desk).expect("a desk");
+        std::fs::write(desk.join(DESK_OPEN), DESK_OPEN).expect("the marker");
+        let server = std::thread::spawn(move || loop {
+            let filed = std::fs::read_dir(&desk)
+                .expect("the desk")
+                .flatten()
+                .map(|entry| entry.path())
+                .find(|path| path.to_string_lossy().ends_with(".request.json"));
+            if let Some(request) = filed {
+                answer(&desk, &request);
+                return;
+            }
+            std::thread::sleep(DESK_TICK);
+        });
+        (scratch, server)
+    }
+
+    /// The answer file a filed request is answered at.
+    fn answer_of(request: &Path) -> PathBuf {
+        PathBuf::from(
+            request
+                .display()
+                .to_string()
+                .replace(".request.json", ".response.json"),
+        )
+    }
+
+    /// An interrupt of a sealed member is the run's answer and nothing else: a
+    /// classification it wrote is read back as that outcome, an answer this
+    /// build cannot read is a failed delivery, and a run that leaves while the
+    /// request waits had no turn to reach.
+    #[test]
+    fn a_sealed_members_interrupt_is_answered_by_the_run_that_holds_it() {
+        // Nobody serving: answered at once, with nothing filed.
+        let unserved = tempfile::tempdir().expect("a scratch");
+        assert_eq!(
+            relay(unserved.path(), &acme(), None),
+            Delivery::NoTurn(SEALED_NO_TURN.to_string())
+        );
+        assert!(!unserved.path().join(DESK_DIR).exists());
+
+        let (scratch, server) = served(|_, request| {
+            let filed: Request =
+                serde_json::from_str(&std::fs::read_to_string(request).expect("a request"))
+                    .expect("the request reads");
+            // No redirection was sent, so none is named — and no text is here.
+            assert_eq!(filed.input, None);
+            let response = Response {
+                schema_version: DESK_SCHEMA_VERSION,
+                outcome: crate::event::InterruptOutcome::Delivered,
+            };
+            std::fs::write(
+                answer_of(request),
+                serde_json::to_vec(&response).expect("serializes"),
+            )
+            .expect("an answer");
+        });
+        assert_eq!(relay(scratch.path(), &acme(), None), Delivery::Delivered);
+        server.join().expect("the server");
+
+        let (scratch, server) = served(|_, request| {
+            std::fs::write(answer_of(request), "not an answer").expect("an answer");
+        });
+        assert_eq!(
+            relay(scratch.path(), &acme(), None),
+            Delivery::Failed(SEALED_FAILED.to_string())
+        );
+        server.join().expect("the server");
+
+        let (scratch, server) = served(|desk, _| {
+            std::fs::remove_file(desk.join(DESK_OPEN)).expect("the marker");
+        });
+        assert_eq!(
+            relay(scratch.path(), &acme(), None),
+            Delivery::NoTurn(SEALED_NO_TURN.to_string())
+        );
+        server.join().expect("the server");
+        // The request nobody answered is not left behind.
+        assert!(std::fs::read_dir(scratch.path().join(DESK_DIR))
+            .expect("the desk")
+            .flatten()
+            .all(|entry| !entry.path().to_string_lossy().ends_with(".request.json")));
+    }
+
+    #[test]
+    fn each_delivery_has_one_sealed_classification_and_back() {
+        use crate::event::InterruptOutcome;
+        for outcome in [
+            InterruptOutcome::Delivered,
+            InterruptOutcome::NoTurn,
+            InterruptOutcome::Failed,
+            InterruptOutcome::Invalid,
+        ] {
+            assert_eq!(Delivery::sealed(outcome).outcome(), outcome);
         }
     }
 }
