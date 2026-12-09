@@ -1928,8 +1928,8 @@ fn refuse_what_a_hosted_member_cannot_do(
             return Err(Error::InvalidConfig(format!(
                 "member {name:?} is sealed in domain {domain:?} and cannot {cannot} unless the \
                  graph runs inside that domain's live area: this process inherited none, so the \
-                 member runs in a process of its own — run the graph inside the domain (for \
-                 one, `oneharness domain exec {domain} -- oneagentgraph run …`)"
+                 member runs in a process of its own — start the graph from a process that \
+                 opened the area, handing it the area's `LiveArea::child_env()`"
             )));
         }
     }
