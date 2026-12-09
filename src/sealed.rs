@@ -156,31 +156,51 @@ pub(crate) fn resolve(
             )));
         }
     }
+    // Each side's own configuration, as far as it could be read. A member no
+    // readable side seals resolves as unsealed and runs exactly as it did
+    // before domains existed — a side whose configuration cannot be read fails
+    // where it always has, naming it — while a **sealed** member with a side
+    // whose domain cannot be read is not one member in one domain.
+    let read: Vec<(String, Result<FileConfig, String>)> = sides(member)
+        .into_iter()
+        .map(|side| {
+            let config = own_config(side.config, graph_dir, resolver);
+            (side.name, config)
+        })
+        .collect();
+    let named = |config: &FileConfig| config.domain.clone().filter(|domain| !domain.is_empty());
+    let sealed = field.is_some()
+        || ambient.is_some()
+        || read
+            .iter()
+            .any(|(_, config)| config.as_ref().is_ok_and(|config| named(config).is_some()));
     let mut resolved = Vec::new();
     let mut worker = FileConfig::default();
-    for side in sides(member) {
-        let config = own_config(side.config, graph_dir, resolver).map_err(|why| {
-            Error::InvalidConfig(format!(
-                "member {name:?}: the oneharness configuration of side {} could not be read, so \
-                 the member cannot be shown to hold one domain: {why}",
-                side.name
-            ))
-        })?;
-        let own = config.domain.clone().filter(|domain| !domain.is_empty());
+    for (side, config) in read {
+        let config = match config {
+            Ok(config) => config,
+            Err(_) if !sealed => continue,
+            Err(why) => {
+                return Err(Error::InvalidConfig(format!(
+                    "member {name:?}: the oneharness configuration of side {side} could not be \
+                     read, so the member cannot be shown to hold one domain: {why}"
+                )))
+            }
+        };
+        let own = named(&config);
         if let (Some(field), Some(own)) = (&field, &own) {
             if field != own {
                 return Err(Error::InvalidConfig(format!(
-                    "member {name:?}: `domain` names {field:?}, but side {}'s own oneharness \
-                     configuration names domain {own:?} — a member is sealed in one domain",
-                    side.name
+                    "member {name:?}: `domain` names {field:?}, but side {side}'s own oneharness \
+                     configuration names domain {own:?} — a member is sealed in one domain"
                 )));
             }
         }
         let domain = ambient.clone().or_else(|| field.clone()).or(own);
-        if side.name == "worker" {
+        if side == "worker" {
             worker = config;
         }
-        resolved.push((side.name, domain));
+        resolved.push((side, domain));
     }
     if resolved.windows(2).any(|pair| pair[0].1 != pair[1].1) {
         let each: Vec<String> = resolved

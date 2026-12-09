@@ -333,7 +333,7 @@ fn a_skill_the_worktree_lacks_ends_the_run_before_the_workers_first_turn() {
 #[test]
 fn a_misnamed_skill_and_an_older_schema_are_refused_when_the_graph_loads() {
     let (workspace, _, _, task) = recording_workspace();
-    let current = oneagentgraph::config::SCHEMA_VERSION;
+    let current = oneagentgraph::config::FIRST_REQUIRED_SKILLS_VERSION;
 
     for misnamed in ["Run-E2E", "run_e2e", "-migrate", "run--e2e", ""] {
         let set = format!(r#"members.worker.required_skills=["{misnamed}"]"#);

@@ -986,7 +986,7 @@ fn a_member_sealed_by_set_runs_in_a_live_area_that_is_gone_when_it_settles() {
         entered.display(),
         release.display()
     );
-    sandbox.workspace.graph(&format!(concat!(
+    sandbox.workspace.graph(concat!(
         "version: 14\nname: sealed-scope\n",
         "members:\n",
         "  two:\n    kind: onejudge\n    base_config: ./base.yaml\n",
@@ -996,7 +996,7 @@ fn a_member_sealed_by_set_runs_in_a_live_area_that_is_gone_when_it_settles() {
         "      - command: [./judge.sh]\n        label: scan\n",
         "    mode: bypass\n",
         "  solo:\n    kind: oneharness\n    oneharness_config: ./open.toml\n",
-    ),));
+    ));
     let dir = sandbox.workspace.dir().display().to_string();
     let seal_two = format!("members.two.domain={DOMAIN}");
     let seal_solo = format!("members.solo.domain={DOMAIN}");
