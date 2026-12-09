@@ -45,19 +45,20 @@ msrv-version := `sed -n 's/^rust-version *= *"\([^"]*\)".*/\1/p' Cargo.toml`
 # which the core this release links still has. It is pinned separately from the
 # `oneharness-core` `Cargo.toml` takes: the linked engine answers what a
 # `kind: oneharness` member does, and this CLI answers what `smoke`, `interrupt`,
-# and onejudge's per-side turns do (`docs/oneharness-library.md`). 0.34.0 is the
-# CLI that links core 0.37.0, the core `Cargo.toml` takes; onejudge 0.27 refuses
-# a CLI below it, whose report schema its linked core is gated against, and it
-# is the first to take `run --require-skill`, which a member's `required_skills`
+# and onejudge's per-side turns do (`docs/oneharness-library.md`). 0.34.0 is
+# the first to take `run --require-skill`, which a member's `required_skills`
 # reach a worker turn through (`tests/e2e/required_skills.rs`). Every
 # CLI from 0.31.0 accepts `[harness.codex] skip_git_repo_check`. A two-party
 # member's sides read their config through this CLI, so below that a judge config
 # carrying the key is refused at turn time even though the linked core accepts it
 # — `tests/e2e/judge_only.rs` drives exactly that judge. It also carries
 # `oneharness session context`, which a continuing run reads an earlier
-# conversation's size through (`src/continuation.rs`). The e2e suite reads this
+# conversation's size through (`src/continuation.rs`). 0.35.0 is the CLI that
+# links core 0.38.0, which onejudge 0.28 refuses a CLI below, and the first
+# whose `interrupt` dials a sealed turn's socket inside its domain's live area
+# (`tests/e2e/sealed.rs`). The e2e suite reads this
 # number (`tests/e2e/support.rs`) and drives only a CLI at it.
-oneharness-version := "0.34.0"
+oneharness-version := "0.35.0"
 
 # The pruner `pool-maintenance` runs, which onevcs runs in this repository's idle
 # warm-pool slots (`onevcs.toml`). `just bootstrap` installs exactly this release

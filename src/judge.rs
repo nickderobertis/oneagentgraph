@@ -2534,6 +2534,8 @@ mod tests {
             duration_ms: None,
             status: None,
             timing_source: None,
+            category: None,
+            chars: None,
         };
         let reasoned = onejudge::ActionEvent {
             kind: "reasoning".into(),
@@ -2924,6 +2926,7 @@ mod tests {
             telemetry: None,
             processes: Vec::new(),
             judge_decisions: Vec::new(),
+            sealed_report: None,
         };
         assert_eq!(provider_cause(&classified), Cause::Quota);
 
@@ -2932,6 +2935,7 @@ mod tests {
             telemetry: None,
             processes: Vec::new(),
             judge_decisions: Vec::new(),
+            sealed_report: None,
         };
         assert_eq!(provider_cause(&bare), Cause::Unclassified);
 
@@ -2941,6 +2945,7 @@ mod tests {
             telemetry: None,
             processes: Vec::new(),
             judge_decisions: Vec::new(),
+            sealed_report: None,
         };
         assert_eq!(provider_cause(&config), Cause::Unclassified);
     }
@@ -2967,6 +2972,7 @@ mod tests {
             .expect("telemetry"),
             processes: Vec::new(),
             judge_decisions: Vec::new(),
+            sealed_report: None,
         }))
     }
 
@@ -3142,6 +3148,7 @@ mod tests {
                 telemetry: None,
                 processes: Vec::new(),
                 judge_decisions: Vec::new(),
+                sealed_report: None,
             })),
             &emitter,
             dir.path(),
@@ -3272,6 +3279,7 @@ mod tests {
             .expect("telemetry"),
             processes: Vec::new(),
             judge_decisions: Vec::new(),
+            sealed_report: None,
         })))
         .expect("send");
 
