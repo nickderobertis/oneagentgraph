@@ -1777,6 +1777,31 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
     assert!(!sandbox.state_text().contains(CANARY));
 }
 
+/// The hidden `member-host` verb refuses a spec it cannot read — one that is
+/// missing, and one that is not a spec — before any member starts.
+#[test]
+fn member_host_refuses_a_spec_it_cannot_read() {
+    let sandbox = Sandbox::new();
+    let missing = sandbox.workspace.at("no-such-spec.json");
+    let malformed = sandbox
+        .workspace
+        .write("malformed-spec.json", "{\"member\": 7}");
+    for spec in [missing, malformed] {
+        let hosted = sandbox
+            .workspace
+            .run(&["member-host", &spec.display().to_string()]);
+        hosted.expect_code(2);
+        assert!(
+            hosted
+                .stderr
+                .contains("cannot read the hosted member's spec"),
+            "{}",
+            hosted.stderr
+        );
+        assert!(hosted.stdout.is_empty(), "{}", hosted.stdout);
+    }
+}
+
 /// A hosted sealed conversation that reaches its turn cap without completing
 /// crosses the process boundary as the incomplete settle it is: the graph
 /// records it incomplete and exits 1.
