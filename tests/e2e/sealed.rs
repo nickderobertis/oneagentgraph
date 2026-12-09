@@ -1506,6 +1506,33 @@ fn validate_refuses_a_domain_override_that_is_not_text() {
     }
 }
 
+/// The double's account is a journey's own setting, so one it cannot read as
+/// either account — misspelled, or not text at all — refuses the launch rather
+/// than answering as an account nobody asked for.
+#[cfg(unix)]
+#[test]
+fn the_fake_harness_refuses_an_account_it_cannot_read() {
+    use std::os::unix::ffi::OsStrExt;
+
+    for account in [
+        std::ffi::OsStr::new("api_key"),
+        std::ffi::OsStr::from_bytes(b"api-key\xff"),
+    ] {
+        let launched = std::process::Command::new(fake_harness())
+            .args(["-p", "hello"])
+            .env("FAKE_HARNESS_ACCOUNT", account)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the double runs");
+        assert_eq!(launched.status.code(), Some(2), "{account:?}");
+        let said = String::from_utf8_lossy(&launched.stderr);
+        assert!(
+            said.contains("FAKE_HARNESS_ACCOUNT must be api-key or subscription"),
+            "{account:?}: {said}"
+        );
+    }
+}
+
 /// A domain that cannot be used — one nobody declared, and one whose key is
 /// gone — refuses the run before anything starts, as oneharness's own
 /// classification and never a path.

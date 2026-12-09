@@ -376,11 +376,14 @@ enum Account {
 
 impl Account {
     /// What `FAKE_HARNESS_ACCOUNT` names: nothing when it is unset, and a
-    /// refusal for a value that is neither account — a journey that misspelled
-    /// one must not be handed a handshake it did not ask for.
+    /// refusal for a value that is neither account, text or not — a journey
+    /// that misspelled one must not be handed a handshake it did not ask for.
     fn from_env() -> Result<Option<Self>, String> {
         match std::env::var("FAKE_HARNESS_ACCOUNT") {
-            Err(_) => Ok(None),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(std::env::VarError::NotUnicode(raw)) => Err(format!(
+                "FAKE_HARNESS_ACCOUNT must be api-key or subscription, got {raw:?}"
+            )),
             Ok(named) => match named.as_str() {
                 "api-key" => Ok(Some(Self::ApiKey)),
                 "subscription" => Ok(Some(Self::Subscription)),
