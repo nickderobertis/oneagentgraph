@@ -903,6 +903,53 @@ fn member_domain_answers_each_members_domain_after_overrides() {
         );
     }
     assert!(oneagentgraph::config::member_domain(&graph, "nobody").is_err());
+
+    // A config that cannot be read, and one naming something that is no
+    // domain's name. The first answers unsealed for a member nothing seals —
+    // which is then refused where it always was, by the launch that reads the
+    // same file — and is a refusal for a member that is sealed; the second is a
+    // refusal either way.
+    sandbox.workspace.write(
+        "misnamed.toml",
+        "domain = \"Not A Domain\"\nrun_mode = \"fallback\"\nharnesses = [\"claude-code\"]\n",
+    );
+    let document = format!(
+        "version: 14\nname: sealed-scope\nmembers:\n{}{}{}",
+        single("unread", "", "nowhere.toml"),
+        single(
+            "unread-sealed",
+            &format!("    domain: {DOMAIN}\n"),
+            "nowhere.toml"
+        ),
+        single("misnamed", "", "misnamed.toml"),
+    );
+    let graph = oneagentgraph::run::read_graph(&document, "graph.yaml", |_| Ok(()))
+        .expect("the graph reads");
+    assert_eq!(
+        oneagentgraph::config::member_domain(&graph, "unread").expect("an unsealed answer"),
+        None
+    );
+    let unread = oneagentgraph::config::member_domain(&graph, "unread-sealed")
+        .expect_err("a sealed member's side must be readable")
+        .to_string();
+    assert!(unread.contains("could not be read"), "{unread}");
+    let misnamed = oneagentgraph::config::member_domain(&graph, "misnamed")
+        .expect_err("a name that is no domain's")
+        .to_string();
+    assert!(misnamed.contains("is not a domain name"), "{misnamed}");
+    // And the unsealed member with the unreadable config is refused by the
+    // verb that would run it, naming the file.
+    sandbox.workspace.graph(&format!(
+        "version: 14\nname: sealed-scope\nmembers:\n{}",
+        single("unread", "", "nowhere.toml")
+    ));
+    let refused = sandbox.run(&["validate", "./graph.yaml"]);
+    refused.expect_code(2);
+    assert!(
+        refused.stderr.contains("nowhere.toml"),
+        "{}",
+        refused.stderr
+    );
 }
 
 /// A member whose profile alone seals it, judged by an llmlint side, is refused

@@ -181,31 +181,52 @@ pub(crate) fn resolve(
     // before domains existed — a side whose configuration cannot be read fails
     // where it always has, naming it — while a **sealed** member with a side
     // whose domain cannot be read is not one member in one domain.
-    let read: Vec<(String, Result<FileConfig, String>)> = sides(member)
-        .into_iter()
-        .map(|side| {
-            let config = own_config(side.config, graph_dir, resolver);
-            (side.name, config)
-        })
-        .collect();
-    let named = |config: &FileConfig| {
-        config
-            .domain
-            .clone()
-            .filter(|domain| !domain.is_empty())
-            .and_then(|domain| DomainName::try_from(domain).ok())
-    };
+    // Each side as its configuration and the domain that configuration names —
+    // a name that is not a domain's is a refusal, never an absent domain.
+    let mut read: Vec<(String, Result<(FileConfig, Option<DomainName>), String>)> = Vec::new();
+    for side in sides(member) {
+        let config = match own_config(side.config, graph_dir, resolver) {
+            Ok(config) => {
+                let own = config
+                    .domain
+                    .clone()
+                    .filter(|domain| !domain.is_empty())
+                    .map(domain_name)
+                    .transpose()
+                    .map_err(|err| {
+                        Error::InvalidConfig(format!(
+                            "member {name:?}: side {}'s oneharness configuration: {err}",
+                            side.name
+                        ))
+                    })?;
+                Ok((config, own))
+            }
+            Err(why) => Err(why),
+        };
+        read.push((side.name, config));
+    }
     let sealed = field.is_some()
         || ambient.is_some()
         || read
             .iter()
-            .any(|(_, config)| config.as_ref().is_ok_and(|config| named(config).is_some()));
+            .any(|(_, config)| config.as_ref().is_ok_and(|(_, own)| own.is_some()));
     let mut resolved = Vec::new();
     let mut worker = FileConfig::default();
     for (side, config) in read {
-        let config = match config {
-            Ok(config) => config,
+        // llmlint: ignore-block[boundary_inputs_validated] the skipped side is
+        // not unvalidated input waved through: it is a configuration that could
+        // not be read at all, on a member nothing else seals, and that member
+        // is not run on this answer — its launch reads the same file and is
+        // refused there, naming it, exactly as it was before domains existed
+        // (`tests/e2e/verbs.rs`, `dispatch.rs`, `selection.rs` and `panel.rs`
+        // each drive one). Refusing here instead would re-word every one of
+        // those refusals and is what onejudge's own resolution declines to do
+        // (`docs/sealed.md`: "a side whose configuration cannot be read fails
+        // on its own first call"). A member that *is* sealed is refused below.
+        let (config, own) = match config {
+            Ok(read) => read,
             Err(_) if !sealed => continue,
+            // llmlint: ignore-end[boundary_inputs_validated]
             Err(why) => {
                 return Err(Error::InvalidConfig(format!(
                     "member {name:?}: the oneharness configuration of side {side} could not be \
@@ -213,7 +234,6 @@ pub(crate) fn resolve(
                 )))
             }
         };
-        let own = named(&config);
         if let (Some(field), Some(own)) = (&field, &own) {
             if field != own {
                 return Err(Error::InvalidConfig(format!(

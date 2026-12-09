@@ -1130,10 +1130,15 @@ pub fn is_domain_name(name: &str) -> bool {
 /// # Errors
 ///
 /// [`crate::error::Error::InvalidConfig`] when `graph` has no member called
-/// `member`, a side's config cannot be read, or the member is one
+/// `member`, a side's config names a domain that is not a domain's name, a
+/// **sealed** member's side cannot be read, or the member is one
 /// [`validate`]'s sealing rules refuse: sides that resolve to different
 /// domains, a side's own config naming a domain other than the field's, or a
 /// sealed member holding a side that cannot be sealed.
+///
+/// A member nothing seals whose config cannot be read answers `None`: it is
+/// not run on that answer — its launch reads the same file and is refused
+/// there, naming it, as it always was.
 pub fn member_domain(
     graph: &GraphConfig,
     member: &str,
