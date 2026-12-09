@@ -872,10 +872,15 @@ fn is_reference(id: &str) -> bool {
 }
 
 /// Whether `text` is shaped like a classification — an identity, a kind, a
-/// timestamp, an id — rather than prose: one run of at most [`MAX_WORD`]
-/// characters with no whitespace and no control character in it.
+/// timestamp, an id — rather than prose or a location: one run of at most
+/// [`MAX_WORD`] characters with no whitespace, no control character and no
+/// path separator in it. No field this crate keeps is a path, so a string that
+/// could be one is not kept.
 fn is_word(text: &str) -> bool {
-    text.chars().count() <= MAX_WORD && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+    text.chars().count() <= MAX_WORD
+        && !text
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\'))
 }
 
 /// The longest string a kept field may carry: longer than any identity, id or
@@ -1101,7 +1106,16 @@ pub fn outward(
             artifacts.retain(|artifact| artifact.kind == "report" && is_reference(&artifact.id));
             // Each verdict keeps its kind and value; a criterion and a reason
             // are the conversation's own words.
-            let mut shaped = only(payload, &["completed", "bar_fingerprint", "sealed_report"]);
+            let mut shaped = only(payload, &["completed", "bar_fingerprint"]);
+            // The reference naming the full report: kept when it is one in
+            // oneharness's own grammar, `<domain>:<kind>/<id>`, and not otherwise.
+            if let Some(kept) = payload
+                .get("sealed_report")
+                .and_then(Value::as_str)
+                .filter(|kept| kept.parse::<SealedRef>().is_ok())
+            {
+                shaped.insert("sealed_report".into(), Value::String(kept.to_string()));
+            }
             let verdicts: Vec<Value> = payload
                 .get("verdict")
                 .and_then(Value::as_array)
@@ -1385,6 +1399,15 @@ mod tests {
         }));
         let (shaped, _) = outward(&acme(), EventKind::TurnActivity, &payload, Vec::new());
         assert!(shaped.get("category").is_none(), "{shaped:?}");
+        // Nor is anything that could be a location, however short.
+        let located = map(serde_json::json!({
+            "role": "/qzroot/live", "turn": 1, "identity": "C:\\qzroot", "history_id": "h1",
+        }));
+        let (shaped, _) = outward(&acme(), EventKind::OneharnessSession, &located, Vec::new());
+        assert!(shaped.get("role").is_none() && shaped.get("identity").is_none());
+        let settled = map(serde_json::json!({"completed": true, "sealed_report": "/qzroot/x"}));
+        let (shaped, _) = outward(&acme(), EventKind::MemberSettled, &settled, Vec::new());
+        assert!(shaped.get("sealed_report").is_none(), "{shaped:?}");
         let payload = map(serde_json::json!({
             "turn": 1, "role": "qzplanted words in a role", "started_at": ["a", "b"],
             "finished_at": "2026-12-08T00:00:00.000Z",
