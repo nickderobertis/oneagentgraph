@@ -774,9 +774,7 @@ schemars = { version = "1", features = ["preserve_order"] }
 # **0.40.0 is what is linked**, in lockstep with onejudge 0.29.0 above, and
 # for the reason that one is: one core in the graph, the one carrying the
 # `Domain::export` and `ExportRequest` the engine linking this crate needs for
-# domain export. It crosses 0.39.0 and 0.39.1, which check what leaves a domain,
-# guard it from outside agents and bill a sealed Codex run by API key. Its
-# break is that a sealed turn is held in its harness sandbox: a run whose
+# domain export. Its break is that a sealed turn is held in its harness sandbox: a run whose
 # working directory is outside its live area is refused, as are `bypass` and a
 # Claude Code release below 2.1.314. So a sealed member does its work only in a
 # graph run inside its domain, its worktree under the inherited area's

@@ -1973,27 +1973,37 @@ fn a_sealed_conversation_that_never_completes_settles_incomplete() {
     assert_eq!(settled[0]["payload"]["domain"], DOMAIN);
     assert_eq!(sandbox.workspace.record()["members"]["two"], "incomplete");
     // The refusal its note spool closed with — what a note still in flight is
-    // answered — is the classification alone, never the reason the engine
-    // settled on, because the spool is under the run's state directory.
-    let run_dir = std::fs::read_dir(sandbox.workspace.state())
-        .expect("state")
-        .flatten()
-        .next()
-        .expect("the run's state")
-        .path();
-    let closed: Value = serde_json::from_str(
-        &std::fs::read_to_string(run_dir.join("members/two/notes/closed.json"))
-            .expect("the spool closed"),
-    )
-    .expect("the close is JSON");
-    let reason: Value = serde_json::from_str(closed["reason"].as_str().expect("a reason"))
-        .expect("the reason is JSON");
+    // answered — is the classification alone, never the supervisor's decision
+    // quoted, because the spool is under the run's state directory.
+    let run_id = sandbox.workspace.record()["run_id"]
+        .as_str()
+        .expect("the run recorded its id")
+        .to_string();
     assert_eq!(
-        reason,
+        spool_closed_with(&sandbox, &run_id, "two"),
         serde_json::json!({
             "member_settled": {"outcome": "its conversation ended without completing"},
         })
     );
+}
+
+/// The refusal `member`'s note spool in run `run_id` closed with, as written
+/// under the run's state directory.
+fn spool_closed_with(sandbox: &Sandbox, run_id: &str, member: &str) -> Value {
+    let closed: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            sandbox
+                .workspace
+                .state()
+                .join(run_id)
+                .join("members")
+                .join(member)
+                .join("notes/closed.json"),
+        )
+        .expect("the spool closed"),
+    )
+    .expect("the close is JSON");
+    serde_json::from_str(closed["reason"].as_str().expect("a reason")).expect("the reason is JSON")
 }
 
 /// A profile served over https seals its member exactly as one on disk does:
@@ -2061,6 +2071,14 @@ fn a_continuing_run_starts_a_sealed_conversation_fresh() {
         .as_str()
         .expect("the run recorded its id")
         .to_string();
+    // The completed conversation's spool closed on its classification alone,
+    // not on its supervisor's decision quoted.
+    assert_eq!(
+        spool_closed_with(&sandbox, &earlier, "two"),
+        serde_json::json!({
+            "conversation_completed": {"completion_reason": "its conversation completed"},
+        })
+    );
     let mut continuing = task.to_vec();
     continuing.extend(["--continues", &earlier]);
     let run = sandbox.run(&continuing);
