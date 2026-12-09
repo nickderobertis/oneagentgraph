@@ -834,29 +834,8 @@ fn outward_verdict(verdict: &Value) -> Value {
     }
     let mut shaped = Map::new();
     shaped.insert("criterion".into(), Value::String(String::new()));
-    if let Some(kind) = verdict.get("kind") {
-        shaped.insert(
-            "kind".into(),
-            match kind.as_str() {
-                Some(word) => Value::String(token(word)),
-                // A numeric verdict's kind is a mapping naming its scale.
-                None => Value::Object(
-                    kind.as_object()
-                        .into_iter()
-                        .flatten()
-                        .filter(|(name, part)| {
-                            // A part named by a token, holding numbers.
-                            token(name) == **name
-                                && (part.is_number()
-                                    || part
-                                        .as_array()
-                                        .is_some_and(|scale| scale.iter().all(Value::is_number)))
-                        })
-                        .map(|(name, part)| (name.clone(), part.clone()))
-                        .collect(),
-                ),
-            },
-        );
+    if let Some(kind) = verdict.get("kind").and_then(Value::as_str) {
+        shaped.insert("kind".into(), Value::String(token(kind)));
     }
     shaped.insert("verdict".into(), Value::Object(inner));
     Value::Object(shaped)

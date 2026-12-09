@@ -4273,7 +4273,6 @@ fn the_documented_sealed_members_are_what_this_build_declares() {
     }
     let _: fn(&GraphConfig, &str) -> Result<Option<String>, oneagentgraph::error::Error> =
         member_domain;
-    // A member this graph does not have has no domain to answer.
     assert!(member_domain(&graph, "nobody").is_err());
     for (outcome, word) in [
         (InterruptOutcome::Delivered, "delivered"),
@@ -4421,7 +4420,6 @@ fn the_documented_sealed_members_are_what_this_build_declares() {
             vec!["./views/queue-depth".to_string(), "--json".to_string()],
         )],
     );
-    // In the order the documented payload spells it.
     assert_eq!(Value::Object(shaped), block("sealed-pre-turn-context"));
     assert_eq!(
         sealed(
