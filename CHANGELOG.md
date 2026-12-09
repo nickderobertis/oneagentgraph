@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0](https://github.com/nickderobertis/oneagentgraph/compare/v0.18.0...v0.19.0) - 2026-12-09
+
+### Added
+
+- *(sealed)* [**breaking**] run sealed members and emit only their activity shape ([#324](https://github.com/nickderobertis/oneagentgraph/pull/324))
+
 ## [0.18.0](https://github.com/nickderobertis/oneagentgraph/compare/v0.17.0...v0.18.0) - 2026-12-08
 
 ### Added
