@@ -166,6 +166,15 @@ struct OutcomeLine {
 }
 
 /// How a hosted member's run came out, read off the line it printed.
+///
+/// Tested in-process rather than by a journey: the real `member-host` never
+/// prints a line this build cannot read as an outcome, so a journey reaching
+/// the refusal would have to replace the binary under test with a script that
+/// forges the protocol — faking a seam other than the harness, at a hosted run
+/// per case. The test
+/// `a_line_that_is_no_outcome_this_build_knows_is_not_read_as_one` proves it
+/// instead, and the hosted journeys in `tests/e2e/sealed.rs` prove every line
+/// the real host prints.
 fn outcome_of(line: &str) -> Option<Outcome> {
     let OutcomeLine { said } = serde_json::from_str(line).ok()?;
     Some(match said {
@@ -277,6 +286,14 @@ pub(crate) fn run(seal: &Seal, spec: &Spec, emitter: &Emitter) -> Outcome {
 /// member that settled exits zero, and any other outcome exits with the code a
 /// failed member's process does. A line saying one thing from a process that
 /// ended another way is answered for by the exit, so this is `None`.
+///
+/// Tested in-process rather than by a journey: the real `member-host` never
+/// says an outcome its own exit contradicts, so a journey reaching `None` here
+/// would have to replace the binary under test with a script that forges the
+/// protocol — faking a seam other than the harness, at a hosted run per case.
+/// The test `an_outcome_is_believed_only_beside_the_exit_it_has` proves it
+/// instead, and the hosted journeys in `tests/e2e/sealed.rs` prove each
+/// agreeing outcome and a crash that says none.
 fn believed(said: Option<Outcome>, code: Option<i32>) -> Option<Outcome> {
     said.filter(|outcome| {
         if outcome.is_success() {
@@ -297,6 +314,15 @@ fn believed(said: Option<Outcome>, code: Option<i32>) -> Option<Outcome> {
 /// for, and carries a payload that reads as the type its kind declares. Anything else is dropped. What survives is then held to
 /// [`crate::sealed::outward`] by the emitter it is published through, which
 /// keeps only the fields that kind names.
+///
+/// Tested in-process rather than by a journey: the real `member-host` never
+/// prints a graph kind, another member's envelope or a payload not of its
+/// kind, so a journey reaching those refusals would have to replace the binary
+/// under test with a script that forges them — faking a seam other than the
+/// harness, at a hosted run per case. The test
+/// `only_the_hosted_members_own_envelopes_are_relayed` proves them instead, and
+/// the hosted journeys in `tests/e2e/sealed.rs` prove what the real host's
+/// envelopes become.
 fn relay(line: &str, member: &str, emitter: &Emitter) {
     let Ok(envelope) = serde_json::from_str::<crate::event::Envelope>(line) else {
         return;
