@@ -261,19 +261,7 @@ pub(crate) fn run(seal: &Seal, spec: &Spec, emitter: &Emitter) -> Outcome {
             );
         }
     }
-    // What the process said is believed only when how it ended agrees: a member
-    // that settled exits zero, and any other outcome exits with the code a
-    // failed member's process does. A line saying one thing from a process
-    // that ended another way is answered for by the exit.
-    let agreed = outcome.filter(|outcome| {
-        let code = status.and_then(|status| status.code());
-        if outcome.is_success() {
-            code == Some(crate::error::EXIT_SUCCESS)
-        } else {
-            code == Some(crate::error::EXIT_MEMBER_FAILED)
-        }
-    });
-    agreed.unwrap_or_else(|| {
+    believed(outcome, status.and_then(|status| status.code())).unwrap_or_else(|| {
         let died = ended(status);
         if let Outcome::Died(death) = &died {
             emitter.emit(
@@ -282,6 +270,20 @@ pub(crate) fn run(seal: &Seal, spec: &Spec, emitter: &Emitter) -> Outcome {
             );
         }
         died
+    })
+}
+
+/// The outcome a hosted member's process said, when how it ended agrees: a
+/// member that settled exits zero, and any other outcome exits with the code a
+/// failed member's process does. A line saying one thing from a process that
+/// ended another way is answered for by the exit, so this is `None`.
+fn believed(said: Option<Outcome>, code: Option<i32>) -> Option<Outcome> {
+    said.filter(|outcome| {
+        if outcome.is_success() {
+            code == Some(crate::error::EXIT_SUCCESS)
+        } else {
+            code == Some(crate::error::EXIT_MEMBER_FAILED)
+        }
     })
 }
 
@@ -369,9 +371,31 @@ mod tests {
         }
     }
 
+    /// A process's word on how its member came out stands only beside the exit
+    /// that outcome has.
+    #[test]
+    fn an_outcome_is_believed_only_beside_the_exit_it_has() {
+        let success = Some(crate::error::EXIT_SUCCESS);
+        let failed = Some(crate::error::EXIT_MEMBER_FAILED);
+        assert_eq!(
+            believed(Some(Outcome::Settled), success),
+            Some(Outcome::Settled)
+        );
+        assert_eq!(believed(Some(Outcome::Settled), Some(7)), None);
+        assert_eq!(believed(Some(Outcome::Settled), failed), None);
+        assert_eq!(
+            believed(Some(Outcome::Incomplete), failed),
+            Some(Outcome::Incomplete)
+        );
+        assert_eq!(believed(Some(Outcome::Incomplete), success), None);
+        assert_eq!(believed(Some(Outcome::Incomplete), None), None);
+        assert_eq!(believed(None, success), None);
+    }
+
     /// Only an envelope of a member kind, labelled for the hosted member, is
-    /// published; a graph kind, another member's envelope and a line that is no
-    /// envelope are dropped.
+    /// published, and as its sealed shape; a graph kind, another member's
+    /// envelope, a payload that is not its kind's and a line that is no envelope
+    /// are dropped.
     #[test]
     fn only_the_hosted_members_own_envelopes_are_relayed() {
         use std::sync::{Arc, Mutex};
@@ -401,6 +425,21 @@ mod tests {
                 .cloned()
                 .unwrap_or_default(),
         );
+        let words = "words that stay in the domain";
+        labelled("other").emit(
+            EventKind::TurnMessage,
+            serde_json::json!({"turn": 1, "role": "assistant", "text": words})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        labelled("two").emit(
+            EventKind::TurnMessage,
+            serde_json::json!({"turn": 1, "role": "assistant", "text": words})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
         let lines = String::from_utf8(child.0.lock().expect("recorder").clone()).expect("utf-8");
 
         let parent = Recorder::default();
@@ -414,8 +453,17 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).expect("an envelope"))
             .collect();
-        assert_eq!(kinds.len(), 1, "{relayed}");
+        assert_eq!(kinds.len(), 2, "{relayed}");
         assert_eq!(kinds[0]["kind"], "member-heartbeat");
         assert_eq!(kinds[0]["payload"]["domain"], "acme");
+        assert_eq!(kinds[1]["kind"], "turn-message");
+        assert_eq!(
+            kinds[1]["payload"],
+            serde_json::json!({
+                "turn": 1, "role": "assistant", "text": "",
+                "chars": words.chars().count(), "domain": "acme",
+            })
+        );
+        assert!(!relayed.contains(words), "{relayed}");
     }
 }

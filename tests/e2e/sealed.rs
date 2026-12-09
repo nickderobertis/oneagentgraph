@@ -1706,48 +1706,17 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
     );
     assert!(sandbox.stored().contains("cannot start the hosted member"));
 
-    // A process that prints, and exits as a failure having said it settled: the
-    // member died as its process's exit, whatever the process claimed, and what
-    // it printed went to the store.
-    // It also prints four envelopes: the graph's own settle, which is never a
-    // member's to say; another member's message; a message of its own whose
-    // payload is not a message's; and a message of its own carrying words.
-    // Only the last is published, and as its outward shape.
-    let envelope = |kind: &str, member: &str, payload: &str| {
-        format!(
-            "{{\"v\":1,\"ts\":\"2026-12-08T00:00:00.000Z\",\"stream\":\"rogue\",\"seq\":1,\
-             \"source\":\"agentgraph\",\"kind\":\"{kind}\",\"labels\":{{\"member\":\"{member}\"}},\
-             \"payload\":{payload},\"artifacts\":[]}}"
-        )
-    };
-    let said = format!(
-        "{{\"turn\":1,\"role\":\"assistant\",\"text\":\"{}\"}}",
-        canary("host-envelope")
-    );
-    let rogue = sandbox.script(
-        "rogue-host.sh",
+    // A process that prints and then exits as no member's process does: the
+    // member died as its process's exit, and what it printed went to the store.
+    let crashing = sandbox.script(
+        "crashing-host.sh",
         &format!(
-            "printf '%s\\n' {:?}\nprintf '%s\\n' {:?} >&2\n\
-             printf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\n\
-             printf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nexit 7\n",
+            "printf '%s\\n' {:?}\nprintf '%s\\n' {:?} >&2\nexit 7\n",
             canary("host-stdout"),
             canary("host-stderr"),
-            envelope("graph-settled", "solo", "{\"exit_code\":0,\"members\":{}}"),
-            envelope("turn-message", "another", &said),
-            envelope(
-                "turn-message",
-                "solo",
-                &format!(
-                    "{{\"turn\":\"first\",\"role\":\"assistant\",\"text\":\"{}\"}}",
-                    canary("host-misshapen")
-                ),
-            ),
-            envelope("turn-message", "solo", &said),
-            // And it claims to have settled, on its way out with a failure.
-            "{\"oneagentgraph-member-outcome\":{\"outcome\":\"settled\"}}",
         ),
     );
-    let ended = hosted_by(&rogue.display().to_string());
+    let ended = hosted_by(&crashing.display().to_string());
     ended.expect_code(1);
     let died = &of(&ended, "solo", "member-died")[0]["payload"];
     assert_eq!(
@@ -1758,41 +1727,9 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
         })
     );
     assert!(sandbox.stored().contains(&canary("host-stderr")));
-    // What the process printed as envelopes: the graph settled once, on the
-    // parent's own word; nothing was published for a member it was not started
-    // for; and its own message left as its shape.
     let settled = ended.of_kind("graph-settled");
     assert_eq!(settled.len(), 1, "{:?}", ended.kinds());
     assert_eq!(settled[0]["payload"]["exit_code"], 1);
-    assert!(of(&ended, "another", "turn-message").is_empty());
-    let relayed = of(&ended, "solo", "turn-message");
-    assert_eq!(relayed.len(), 1, "{:?}", ended.kinds());
-    assert_eq!(
-        relayed[0]["payload"],
-        serde_json::json!({
-            "turn": 1, "role": "assistant", "text": "",
-            "chars": canary("host-envelope").chars().count(), "domain": DOMAIN,
-        })
-    );
-    // A process that says it died by a rule this build does not know, and exits
-    // as a failed member does: the line is no outcome, so the member died as its
-    // process's exit rather than as the rule it named.
-    let unknown = sandbox.script(
-        "unknown-rule-host.sh",
-        "printf '%s\\n' '{\"oneagentgraph-member-outcome\":{\"outcome\":\"died\",\
-         \"died\":{\"rule\":\"no-such-rule\",\"cause\":\"exited\",\"detail\":\"\"}}}'\nexit 1\n",
-    );
-    let unruled = hosted_by(&unknown.display().to_string());
-    unruled.expect_code(1);
-    let died = of(&unruled, "solo", "member-died");
-    assert_eq!(died.len(), 1, "{:?}", unruled.kinds());
-    assert_eq!(
-        died[0]["payload"],
-        serde_json::json!({
-            "rule": "signalled", "cause": "exited", "exit_code": 1, "disposition": "exited",
-            "detail": "", "domain": DOMAIN,
-        })
-    );
     // A process a signal ends: the death names the signal's disposition.
     let killed = sandbox.script("killed-host.sh", "kill -9 $$\n");
     let signalled = hosted_by(&killed.display().to_string());
@@ -1805,7 +1742,7 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
             "detail": "", "domain": DOMAIN,
         })
     );
-    for run in [&unstarted, &ended, &unruled, &signalled] {
+    for run in [&unstarted, &ended, &signalled] {
         for surface in [&run.stdout, &run.stderr] {
             assert!(!surface.contains(CANARY), "{surface}");
         }
