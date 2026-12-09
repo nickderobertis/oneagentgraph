@@ -2300,3 +2300,294 @@ fn an_interrupt_that_cannot_store_its_redirection_fails_and_writes_it_nowhere() 
     assert!(!sandbox.stored().contains(&redirect));
     assert!(!sandbox.state_text().contains(CANARY));
 }
+
+/// The journey's environment with an opener's live area handed down, as a
+/// graph run inside its domain receives it.
+fn inherited_env(
+    sandbox: &Sandbox,
+    live: &oneharness_core::io::confidentiality::LiveArea,
+) -> Vec<(&'static str, String)> {
+    let mut env = sandbox.env();
+    env.extend(
+        live.child_env()
+            .into_iter()
+            .map(|(name, value)| (&*Box::leak(name.into_boxed_str()), value)),
+    );
+    env
+}
+
+/// A sealed judge-only run whose bar fails, and one whose judge answers in
+/// words that are no decision, each publish their verdict as a classification:
+/// who decided what for a failure and no words, and no reason for a
+/// could-not-judge, while what the judge said is kept in the domain.
+#[test]
+fn a_sealed_judge_only_run_that_fails_or_cannot_judge_withholds_its_words() {
+    let sandbox = Sandbox::new();
+    sandbox.profile("open.toml", None, "judged", &[("cleared", &[])]);
+    sandbox.workspace.graph(concat!(
+        "version: 14\nname: sealed-scope\n",
+        "members:\n  two:\n    kind: onejudge\n",
+        "    base_config: ./base.yaml\n",
+        "    agent:\n      oneharness_config: ./open.toml\n",
+        "    judge:\n      oneharness_config: ./open.toml\n",
+        "    mode: bypass\n",
+    ));
+    let live = sandbox.domain().open_live("opener").expect("a live area");
+    let dir = sandbox.workspace.dir().display().to_string();
+    let env = inherited_env(&sandbox, &live);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let judge = |name: &str, text: &str| {
+        let input = sandbox.workspace.write(name, text);
+        sandbox.workspace.run_with(
+            &[
+                "run",
+                "./graph.yaml",
+                "--judge-only",
+                "--member",
+                "two",
+                "--input",
+                &input.display().to_string(),
+                "--dir",
+                &dir,
+            ],
+            &env,
+        )
+    };
+
+    let failed = judge(
+        "rejected.md",
+        &format!("{} fake:should-fail\n", canary("judged-material")),
+    );
+    failed.expect_code(1);
+    let verdict = &failed.of_kind("judge-verdict")[0]["payload"];
+    assert_eq!(verdict["verdict"], "fail", "{verdict}");
+    assert_eq!(verdict["domain"], DOMAIN, "{verdict}");
+    assert!(verdict["reason"].is_null(), "{verdict}");
+    let findings = verdict["findings"].as_array().expect("findings");
+    assert!(!findings.is_empty(), "{verdict}");
+    for finding in findings {
+        assert!(finding["source"].is_string(), "{finding}");
+        for words in ["criterion", "reason", "text"] {
+            assert!(
+                finding.get(words).is_none_or(|kept| kept == ""),
+                "{words}: {finding}"
+            );
+        }
+    }
+
+    let unjudged = judge(
+        "evasive.md",
+        &format!("{} fake:unparseable\n", canary("evaded-material")),
+    );
+    unjudged.expect_code(2);
+    let could_not = &unjudged.of_kind("judge-verdict")[0]["payload"];
+    assert_eq!(could_not["verdict"], "could-not-judge", "{could_not}");
+    assert_eq!(could_not["findings"], serde_json::json!([]), "{could_not}");
+    assert!(could_not["reason"].is_null(), "{could_not}");
+    assert_eq!(could_not["domain"], DOMAIN, "{could_not}");
+
+    for surface in [
+        &failed.stdout,
+        &failed.stderr,
+        &unjudged.stdout,
+        &unjudged.stderr,
+        &sandbox.state_text(),
+    ] {
+        assert!(!surface.contains(CANARY), "{surface}");
+    }
+    // What the judge said of each is in the domain, in full.
+    assert!(sandbox.stored().contains(&canary("judged")));
+    live.close().expect("the opener closes its area");
+}
+
+/// A note offered to a sealed conversation and withdrawn before any turn
+/// takes it is published as its classification: which offer it was and why it
+/// went, in one word.
+#[test]
+fn a_note_withdrawn_from_a_sealed_conversation_is_published_as_its_classification() {
+    use oneagentgraph::control::{self, Addressee, Note, NoteOffered};
+    let sandbox = Sandbox::new();
+    sandbox.profile("open.toml", None, "withdrawn", &[("cleared", &[])]);
+    sandbox.workspace.graph(&two_party(
+        14,
+        Some(DOMAIN),
+        "open.toml",
+        "      oneharness_config: ./open.toml\n",
+    ));
+    let (entered, release) = (
+        sandbox.workspace.at("entered"),
+        sandbox.workspace.at("release"),
+    );
+    let dir = sandbox.workspace.dir().display().to_string();
+    let task = format!(
+        "fake:complete-now fake:entered={} fake:hold={}",
+        entered.display(),
+        release.display()
+    );
+    let env = sandbox.env();
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let child = sandbox.workspace.spawn_with(
+        &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
+        &env,
+    );
+    until("the sealed worker's turn to be in flight", || {
+        entered.exists()
+    });
+    let run_id = oneagentgraph::run::RunId::parse(
+        sandbox.workspace.record()["run_id"]
+            .as_str()
+            .expect("the run recorded its id"),
+    )
+    .expect("a run id");
+    let member = oneagentgraph::run::MemberName::parse("two").expect("a member");
+    let text = canary("withdrawn-note");
+    let note = Note::new(Addressee::Worker, &text)
+        .expect("a note with text in it")
+        .with_delivery(control::NoteDeliveryMode::TurnEnd);
+    let offer = match control::offer_note(
+        &sandbox.workspace.state(),
+        &run_id,
+        &member,
+        &note,
+        &oneharness_bin(),
+    )
+    .expect("the run and its member are addressable")
+    {
+        NoteOffered::Admitted(offer) => offer,
+        NoteOffered::Undelivered(undelivered) => {
+            panic!("the note was not admitted: {undelivered}")
+        }
+    };
+    let id = offer.id().to_string();
+    // Past the instant the live turn's watch reads a turn-end note and hands it
+    // back, as for an unsealed conversation.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    offer
+        .withdraw()
+        .expect("a note no turn had taken was not taken back");
+    std::fs::write(&release, "go").expect("release");
+    let output = child.wait_with_output().expect("the run finishes");
+    let run = Run {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    };
+    run.expect_code(0);
+    let withdrawn = of(&run, "two", "note-withdrawn");
+    assert_eq!(withdrawn.len(), 1, "{:?}", run.kinds());
+    let payload = &withdrawn[0]["payload"];
+    assert_eq!(payload["reason"], "withdrawn", "{payload}");
+    assert_eq!(payload["offer"], id.as_str(), "{payload}");
+    assert_eq!(payload["domain"], DOMAIN, "{payload}");
+    for surface in [&run.stdout, &run.stderr, &sandbox.state_text()] {
+        assert!(!surface.contains(CANARY), "{surface}");
+    }
+}
+
+/// Inside an inherited live area a sealed conversation's scheduled note fires
+/// as an unsealed one's does, and its `cron-fired` names the note and nothing
+/// of its words.
+#[test]
+fn a_scheduled_note_of_a_sealed_conversation_fires_as_its_classification() {
+    let sandbox = Sandbox::new();
+    sandbox.profile("open.toml", None, "scheduled", &[("cleared", &[])]);
+    let (entered, release) = (
+        sandbox.workspace.at("entered"),
+        sandbox.workspace.at("release"),
+    );
+    sandbox.workspace.graph(&format!(
+        concat!(
+            "version: 14\nname: sealed-scope\n",
+            "members:\n  two:\n    kind: onejudge\n",
+            "    base_config: ./base.yaml\n",
+            "    agent:\n      oneharness_config: ./open.toml\n",
+            "    judge:\n      oneharness_config: ./open.toml\n",
+            "    mode: bypass\n",
+            "    scheduled_notes:\n",
+            "      - {{id: report, every: 1, addressee: worker, text: {text:?}}}\n",
+        ),
+        text = canary("scheduled-note"),
+    ));
+    let live = sandbox.domain().open_live("opener").expect("a live area");
+    let dir = sandbox.workspace.dir().display().to_string();
+    let task = format!(
+        "fake:complete-now fake:entered={} fake:hold={}",
+        entered.display(),
+        release.display()
+    );
+    let env = inherited_env(&sandbox, &live);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let child = sandbox.workspace.spawn_with(
+        &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
+        &env,
+    );
+    until("the sealed conversation's note to fire", || {
+        journal(&sandbox)
+            .iter()
+            .any(|event| is(event, "two", "cron-fired"))
+    });
+    std::fs::write(&release, "go").expect("release");
+    let output = child.wait_with_output().expect("the run finishes");
+    assert_eq!(output.status.code(), Some(0));
+    let fired = journal(&sandbox)
+        .into_iter()
+        .find(|event| is(event, "two", "cron-fired"))
+        .expect("a firing");
+    assert_eq!(fired["payload"]["scheduled_note"], "report", "{fired}");
+    assert_eq!(fired["payload"]["domain"], DOMAIN, "{fired}");
+    for surface in [
+        &String::from_utf8_lossy(&output.stdout).into_owned(),
+        &String::from_utf8_lossy(&output.stderr).into_owned(),
+        &sandbox.state_text(),
+    ] {
+        assert!(!surface.contains(CANARY), "{surface}");
+    }
+    live.close().expect("the opener closes its area");
+}
+
+/// A sealed conversation whose worker's chain steps past its first candidate
+/// names that step by the identity, the role and the turn it fell on, and the
+/// refusal's prose only as its classification.
+#[test]
+fn a_sealed_conversation_that_falls_through_names_the_side_and_turn() {
+    let sandbox = Sandbox::new();
+    sandbox.profile(
+        "split.toml",
+        None,
+        "conversation-fallback",
+        &[
+            ("first", &[("FAKE_HARNESS_REFUSAL", "auth")]),
+            ("second", &[]),
+        ],
+    );
+    sandbox.profile("open.toml", None, "steady", &[("cleared", &[])]);
+    sandbox.workspace.graph(&two_party(
+        14,
+        Some(DOMAIN),
+        "split.toml",
+        "      oneharness_config: ./open.toml\n",
+    ));
+    let dir = sandbox.workspace.dir().display().to_string();
+    let run = sandbox.run(&[
+        "run",
+        "./graph.yaml",
+        "--task",
+        "do it fake:complete-now",
+        "--dir",
+        &dir,
+    ]);
+    run.expect_code(0);
+    let advanced = of(&run, "two", "fallback-advanced");
+    assert!(!advanced.is_empty(), "{:?}", run.kinds());
+    let payload = &advanced[0]["payload"];
+    assert_eq!(payload["identity"], "claude-code:first", "{payload}");
+    assert_eq!(payload["reason"], "auth", "{payload}");
+    assert_eq!(payload["domain"], DOMAIN, "{payload}");
+    assert!(payload["role"].is_string(), "{payload}");
+    assert!(payload["turn"].is_u64(), "{payload}");
+    assert_eq!(of(&run, "two", "member-settled").len(), 1);
+    for surface in [&run.stdout, &run.stderr, &sandbox.state_text()] {
+        assert!(!surface.contains(CANARY), "{surface}");
+    }
+    assert!(sandbox.stored().contains(&canary("conversation-fallback")));
+}
