@@ -51,10 +51,28 @@ pub const READER: &str = "oneagentgraph";
 ///
 /// # Errors
 ///
-/// oneharness's own refusal of an environment override it cannot read: a
-/// process whose domain cannot be read is not shown to be outside one.
+/// oneharness's own refusal of an environment override it cannot read, and an
+/// override that is set but not text: a process whose domain cannot be read is
+/// not shown to be outside one.
 pub(crate) fn ambient() -> Result<Option<DomainName>, Error> {
-    let named = oneharness_core::domain::config::from_env(|name| std::env::var(name).ok())
+    let unreadable = std::cell::RefCell::new(Vec::new());
+    let read = oneharness_core::domain::config::from_env(|name| match std::env::var(name) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            unreadable.borrow_mut().push(name.to_string());
+            None
+        }
+    });
+    let unreadable = unreadable.into_inner();
+    if !unreadable.is_empty() {
+        return Err(Error::InvalidConfig(format!(
+            "oneharness's environment override {} is set but is not valid unicode, so no \
+             member can be shown to hold one domain",
+            unreadable.join(", ")
+        )));
+    }
+    let named = read
         .map_err(|why| {
             Error::InvalidConfig(format!(
                 "oneharness's environment overrides could not be read, so no member can be \

@@ -1470,6 +1470,42 @@ fn validate_refuses_a_sealed_member_whose_domain_cannot_be_established() {
     }
 }
 
+/// A domain override set to bytes that are not text cannot be read as any
+/// domain, so validation refuses rather than reading the process as unsealed.
+#[cfg(unix)]
+#[test]
+fn validate_refuses_a_domain_override_that_is_not_text() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let sandbox = Sandbox::new();
+    sandbox.profile("open.toml", None, "v", &[("cleared", &[])]);
+    let reviewer = "      - oneharness_config: ./open.toml\n        label: reviewer\n";
+    sandbox
+        .workspace
+        .graph(&two_party(14, None, "open.toml", reviewer));
+    sandbox.run(&["validate", "./graph.yaml"]).expect_code(0);
+    let env = sandbox.env();
+    let mut env: Vec<(&str, &std::ffi::OsStr)> = env
+        .iter()
+        .map(|(k, v)| (*k, std::ffi::OsStr::new(v.as_str())))
+        .collect();
+    env.push((
+        "ONEHARNESS_DOMAIN",
+        std::ffi::OsStr::from_bytes(b"acme-\xff"),
+    ));
+    let unreadable = sandbox
+        .workspace
+        .run_with_os(&["validate", "./graph.yaml"], &env);
+    unreadable.expect_code(2);
+    for needle in ["ONEHARNESS_DOMAIN", "not valid unicode"] {
+        assert!(
+            unreadable.stderr.contains(needle),
+            "{needle}: {}",
+            unreadable.stderr
+        );
+    }
+}
+
 /// A domain that cannot be used — one nobody declared, and one whose key is
 /// gone — refuses the run before anything starts, as oneharness's own
 /// classification and never a path.
