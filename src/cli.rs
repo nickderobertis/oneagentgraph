@@ -57,6 +57,20 @@ pub enum Command {
     Persona(PersonaArgs),
     /// Render a stored journal's NDJSON envelopes as `run --output text` does.
     Render(RenderArgs),
+    /// Run one sealed member inside the live area this process inherited.
+    ///
+    /// Not a verb an operator types: `run` starts it for each sealed member of
+    /// a graph that inherited no live area of its own, and reads what it prints
+    /// — see `oneagentgraph::host`.
+    #[command(name = "member-host", hide = true)]
+    MemberHost(MemberHostArgs),
+}
+
+/// `oneagentgraph member-host`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct MemberHostArgs {
+    /// The file, inside the member's sealed scratch, naming what to run.
+    pub spec: PathBuf,
 }
 
 /// `oneagentgraph run`.

@@ -1225,6 +1225,7 @@ impl Book {
         self.emitter.emit(
             EventKind::NoteWithdrawn,
             as_payload(&NoteWithdrawn {
+                domain: None,
                 member: self.emitter.member().unwrap_or_default().to_string(),
                 offer: offer.to_string(),
                 reason,
@@ -1245,6 +1246,8 @@ impl Book {
                 (Some(word), party)
             });
             as_payload(&TurnInterrupted {
+                outcome: None,
+                domain: None,
                 member: member.clone(),
                 delivered,
                 input_bytes: note.text.as_str().len() as u64,
@@ -1262,6 +1265,7 @@ impl Book {
             .map(|id| id.as_str().to_string());
         let withdrawn = |reason: WithdrawnReason| {
             as_payload(&NoteWithdrawn {
+                domain: None,
                 member: member.clone(),
                 offer: offer.to_string(),
                 reason,
@@ -1498,6 +1502,7 @@ impl Relay {
                 self.book.emitter.emit(
                     EventKind::NoteAdmitted,
                     as_payload(&NoteAdmitted {
+                        domain: None,
                         member: self.book.emitter.member().unwrap_or_default().to_string(),
                         addressee: note.addressee,
                         offer: offer.to_string(),
@@ -1753,6 +1758,7 @@ impl ScheduledNotes {
             emitter.emit(
                 EventKind::CronFired,
                 as_payload(&CronFired {
+                    domain: None,
                     scheduled_note: Some(id.as_str().to_string()),
                     undelivered: undelivered.map(UndeliveredReason::of),
                 }),
@@ -1896,6 +1902,7 @@ fn withdrawn_held(
     emitter.emit(
         EventKind::NoteWithdrawn,
         as_payload(&NoteWithdrawn {
+            domain: None,
             member: emitter.member().unwrap_or_default().to_string(),
             offer: offer.to_string(),
             reason,
@@ -1917,6 +1924,7 @@ fn admitted(
     book.emitter.emit(
         EventKind::NoteAdmitted,
         as_payload(&NoteAdmitted {
+            domain: None,
             member: emitter.member().unwrap_or_default().to_string(),
             addressee: note.addressee,
             offer: offer.to_string(),

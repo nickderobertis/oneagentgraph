@@ -60,7 +60,7 @@ pub const CONTROL_FILE: &str = "control.json";
 /// from a run that may have started under an earlier version. A record from a
 /// *later* one is refused by number rather than parsed, because those were
 /// written by a build that knew something this one does not.
-pub const CONTROL_SCHEMA_VERSION: u32 = 3;
+pub const CONTROL_SCHEMA_VERSION: u32 = 4;
 
 /// The oldest shape this build can read, which is also the first this file ever
 /// had — there is no unversioned `control.json`, so anything below it is a value
@@ -71,7 +71,7 @@ pub const CONTROL_SCHEMA_VERSION: u32 = 3;
 /// [`Record::notes`], and an `interrupt` against it goes on working exactly as it
 /// did. A record naming version `2` and no endpoint says the same thing about a
 /// member of *this* build — a single-sided one binds none. Version `3` added
-/// [`Record::supervisor`].
+/// [`Record::supervisor`], and version `4` [`Turn::Sealed`].
 const FIRST_CONTROL_SCHEMA_VERSION: u32 = 1;
 
 /// Where an `oneharness interrupt` process addresses a member's controllable
@@ -124,6 +124,15 @@ pub enum Turn {
     Unavailable {
         /// oneharness's own reason, carried through untouched.
         reason: String,
+    },
+    /// The member is sealed in a confidentiality domain, and its turn is
+    /// addressed inside that domain's live area — a location this record does
+    /// not hold, because the record is read from outside the domain. An
+    /// `interrupt` of it is handed to the run, which is inside: see
+    /// [`interrupt`].
+    Sealed {
+        /// The domain the member is sealed in.
+        domain: String,
     },
 }
 
@@ -180,11 +189,18 @@ pub fn write_with_notes(scratch: &Path, turn: &Turn, notes: Option<&Path>) {
 ///
 /// Best-effort on the same terms as [`write()`].
 pub fn write_parties(scratch: &Path, turn: &Turn, supervisor: Option<&Turn>, notes: Option<&Path>) {
+    // A sealed member's address stays in the process that runs it: where its
+    // turn is addressed is a location inside the domain, and a refusal's words
+    // are oneharness's own.
+    let (turn, supervisor) = match crate::sealed::of(scratch) {
+        Some(seal) => (seal.record_turn(turn), None),
+        None => (turn.clone(), supervisor.cloned()),
+    };
     let record = Record {
         schema_version: CONTROL_SCHEMA_VERSION,
-        turn: turn.clone(),
+        turn,
         notes: notes.map(Path::to_path_buf),
-        supervisor: supervisor.cloned(),
+        supervisor,
     };
     if let Ok(rendered) = serde_json::to_string(&record) {
         // Whole, because `interrupt` and `note` read it from another process
@@ -326,6 +342,13 @@ pub fn interrupt(
         // answer: a member on a harness with no lever has none whether it is
         // running, between turns, or long settled.
         Ok(Turn::Unavailable { reason }) => Delivery::NoTurn(reason),
+        Ok(Turn::Sealed { domain }) => {
+            if settled(&record, member.as_str()) {
+                Delivery::NoTurn(SEALED_NO_TURN.to_string())
+            } else {
+                relay(&scratch, &domain, input)
+            }
+        }
         Ok(Turn::Open { address }) => {
             if settled(&record, member.as_str()) {
                 Delivery::NoTurn("the member has already settled, so its turn is over".to_string())
@@ -546,6 +569,24 @@ fn settled(record: &crate::run::Record, member: &str) -> bool {
 /// by a binary this build does not choose.
 #[must_use]
 pub fn deliver(bin: &str, address: &Address, input: Option<&str>) -> Delivery {
+    deliver_in(bin, address, input, &[]).0
+}
+
+/// What one `oneharness interrupt` process printed, on each stream.
+pub(crate) struct Printed {
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+}
+
+/// [`deliver`], with `env` added to the interrupt process's environment, and
+/// answering what that process printed beside what it decided — which a sealed
+/// member's run keeps in its domain rather than reporting.
+pub(crate) fn deliver_in(
+    bin: &str,
+    address: &Address,
+    input: Option<&str>,
+    env: &[(String, String)],
+) -> (Delivery, Printed) {
     // A record naming no store left the run on oneharness's default, which the
     // run spelled as it resolves before its first member started
     // ([`crate::run`]'s `settle_session_store`): a socket's file name is fitted
@@ -566,12 +607,19 @@ pub fn deliver(bin: &str, address: &Address, input: Option<&str>) -> Delivery {
     };
     let mut command = std::process::Command::new(bin);
     command.args(argv(address, input));
+    command.envs(env.iter().map(|(name, value)| (name, value)));
     let output = match command.output() {
         Ok(output) => output,
         Err(err) => {
-            return Delivery::Failed(format!(
-                "cannot run `{bin} interrupt`: {err}. Is oneharness installed and on PATH?"
-            ))
+            return (
+                Delivery::Failed(format!(
+                    "cannot run `{bin} interrupt`: {err}. Is oneharness installed and on PATH?"
+                )),
+                Printed {
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                },
+            )
         }
     };
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -579,7 +627,7 @@ pub fn deliver(bin: &str, address: &Address, input: Option<&str>) -> Delivery {
     // oneharness produces, and reading the code alone would turn every refusal
     // into one undifferentiated failure — which is exactly the distinction this
     // verb's exit 3 exists to make.
-    match serde_json::from_slice::<ControlResponse>(&output.stdout) {
+    let delivery = match serde_json::from_slice::<ControlResponse>(&output.stdout) {
         // A redirection is delivered only when the run says it wrote it as the
         // replacement turn's prompt: an abort served without it is a turn that
         // stopped and a message nobody will read.
@@ -605,7 +653,316 @@ pub fn deliver(bin: &str, address: &Address, input: Option<&str>) -> Delivery {
             "`{bin} interrupt` answered nothing this build could read ({err}); its standard error \
              said: {stderr}"
         )),
+    };
+    (
+        delivery,
+        Printed {
+            stdout: output.stdout,
+            stderr: output.stderr,
+        },
+    )
+}
+
+/// What a sealed member's interrupt answers in place of the words an unsealed
+/// one carries: each is a fixed classification, because the words themselves
+/// can quote the interrupt process's own output and are kept in the domain.
+const SEALED_NO_TURN: &str = "the sealed member has no controllable turn in flight";
+/// See [`SEALED_NO_TURN`].
+const SEALED_FAILED: &str =
+    "the interrupt of the sealed member failed; what it said is kept in its domain";
+/// See [`SEALED_NO_TURN`].
+const SEALED_INVALID: &str = "the redirection was not one the sealed member's turn would take";
+
+/// The directory, in a sealed member's state directory, its interrupt requests
+/// and their answers pass through.
+const DESK_DIR: &str = "interrupts";
+
+/// The file a serving desk keeps in [`DESK_DIR`] for as long as the member's
+/// run is there to answer.
+const DESK_OPEN: &str = "serving";
+
+/// How long an `interrupt` waits for a sealed member's run to answer it: the
+/// deadline a note's sender already waits to.
+const RELAY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How often each end of the desk looks for the other's file.
+const DESK_TICK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// One interrupt of a sealed member, as it is filed for the member's run.
+///
+/// It holds **no text**: the redirection is put into the domain's store before
+/// this is written, and this names it by an opaque reference, so nothing under
+/// the run's state directory ever holds an interrupt's words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    /// The shape this request was written under.
+    schema_version: u32,
+    /// Where the redirection is kept in the domain's store; absent for an
+    /// interrupt that only stops the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input: Option<String>,
+}
+
+/// What became of one filed [`Request`]: a classification and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Response {
+    /// The shape this answer was written under.
+    schema_version: u32,
+    /// What became of the interrupt.
+    outcome: crate::event::InterruptOutcome,
+}
+
+/// The shape this build writes into a [`Request`] and a [`Response`].
+const DESK_SCHEMA_VERSION: u32 = 1;
+
+impl Delivery {
+    /// This delivery as a sealed member's `turn-interrupted` classifies it.
+    #[must_use]
+    pub fn outcome(&self) -> crate::event::InterruptOutcome {
+        use crate::event::InterruptOutcome;
+        match self {
+            Delivery::Delivered => InterruptOutcome::Delivered,
+            Delivery::NoTurn(_) => InterruptOutcome::NoTurn,
+            Delivery::Failed(_) => InterruptOutcome::Failed,
+            Delivery::Invalid(_) => InterruptOutcome::Invalid,
+        }
     }
+
+    /// The delivery a sealed member's answer names, carrying the fixed
+    /// classification for it and none of the words behind it.
+    fn sealed(outcome: crate::event::InterruptOutcome) -> Self {
+        use crate::event::InterruptOutcome;
+        match outcome {
+            InterruptOutcome::Delivered => Delivery::Delivered,
+            InterruptOutcome::NoTurn => Delivery::NoTurn(SEALED_NO_TURN.to_string()),
+            InterruptOutcome::Failed => Delivery::Failed(SEALED_FAILED.to_string()),
+            InterruptOutcome::Invalid => Delivery::Invalid(SEALED_INVALID.to_string()),
+        }
+    }
+}
+
+/// The domain a run recorded `member` as sealed in, when it did — what tells
+/// the `interrupt` verb to publish a classification rather than a reason.
+#[must_use]
+pub fn sealed_domain(state_dir: &Path, run_id: &RunId, member: &MemberName) -> Option<String> {
+    let scratch = state_dir
+        .join(run_id)
+        .join(MEMBERS_DIR)
+        .join(member.as_str());
+    match read(&scratch) {
+        Ok(Turn::Sealed { domain }) => Some(domain),
+        _ => None,
+    }
+}
+
+/// A name no other request of this host uses.
+fn request_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!(
+        "{:x}-{:x}-{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos()),
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
+/// Hand one interrupt of the sealed member whose state directory is `scratch`
+/// to the run that holds it, and answer what the run said became of it.
+///
+/// This process is outside the domain: it cannot dial the turn, whose socket is
+/// inside the live area, and it may not be told where that is. So the
+/// redirection is put into the domain's store — opened through oneharness's own
+/// config discovery, where the host declares its domains — and a request naming
+/// it by reference is filed for the run, which is inside the domain and runs
+/// the delivery itself.
+fn relay(scratch: &Path, domain: &str, input: Option<&str>) -> Delivery {
+    use crate::event::InterruptOutcome;
+    let desk = scratch.join(DESK_DIR);
+    // Nobody is there to answer: the member is between firings, or its run is
+    // gone without a record of it.
+    if !desk.join(DESK_OPEN).exists() {
+        return Delivery::sealed(InterruptOutcome::NoTurn);
+    }
+    let reference = match input {
+        Some(text) => match crate::sealed::keep_outside(domain, "interrupt-input", text) {
+            Some(reference) => Some(reference.to_string()),
+            None => return Delivery::sealed(InterruptOutcome::Failed),
+        },
+        None => None,
+    };
+    let id = request_id();
+    let filed = desk.join(format!("{id}.request.json"));
+    let answer = desk.join(format!("{id}.response.json"));
+    let request = Request {
+        schema_version: DESK_SCHEMA_VERSION,
+        input: reference,
+    };
+    let written = serde_json::to_vec(&request)
+        .ok()
+        .is_some_and(|bytes| crate::run::replace_whole(&filed, &bytes).is_ok());
+    if !written {
+        return Delivery::sealed(InterruptOutcome::Failed);
+    }
+    let deadline = std::time::Instant::now() + RELAY_DEADLINE;
+    loop {
+        if let Ok(raw) = crate::run::read_whole(&answer) {
+            let _ = std::fs::remove_file(&answer);
+            return match serde_json::from_str::<Response>(&raw) {
+                Ok(response) if response.schema_version == DESK_SCHEMA_VERSION => {
+                    Delivery::sealed(response.outcome)
+                }
+                _ => Delivery::sealed(InterruptOutcome::Failed),
+            };
+        }
+        // The run left while the request waited: nothing will answer it.
+        if std::time::Instant::now() >= deadline || !desk.join(DESK_OPEN).exists() {
+            let _ = std::fs::remove_file(&filed);
+            return Delivery::sealed(if desk.join(DESK_OPEN).exists() {
+                InterruptOutcome::Failed
+            } else {
+                InterruptOutcome::NoTurn
+            });
+        }
+        std::thread::sleep(DESK_TICK);
+    }
+}
+
+/// The run's end of a sealed member's interrupts: for as long as it is held,
+/// each request filed for the member is delivered from inside its domain and
+/// answered with a classification.
+pub(crate) struct Desk {
+    closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    open: PathBuf,
+}
+
+impl Desk {
+    /// Start answering the interrupts of the member whose state directory is
+    /// `scratch`, delivering each through `bin`.
+    pub(crate) fn open(
+        scratch: &Path,
+        seal: std::sync::Arc<crate::sealed::Seal>,
+        bin: String,
+    ) -> Option<Self> {
+        let desk = scratch.join(DESK_DIR);
+        std::fs::create_dir_all(&desk).ok()?;
+        let open = desk.join(DESK_OPEN);
+        std::fs::write(&open, DESK_OPEN).ok()?;
+        let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread = {
+            let closed = std::sync::Arc::clone(&closed);
+            std::thread::Builder::new()
+                .name("sealed-interrupts".to_string())
+                .spawn(move || {
+                    while !closed.load(std::sync::atomic::Ordering::SeqCst) {
+                        serve_filed(&desk, &seal, &bin);
+                        std::thread::sleep(DESK_TICK);
+                    }
+                })
+                .ok()
+        };
+        Some(Self {
+            closed,
+            thread,
+            open,
+        })
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        // The marker first, so a request filed from here on is answered at once
+        // as a member with no turn rather than waited on.
+        let _ = std::fs::remove_file(&self.open);
+        self.closed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Answer every request filed at `desk` that has no answer yet.
+fn serve_filed(desk: &Path, seal: &crate::sealed::Seal, bin: &str) {
+    let Ok(entries) = std::fs::read_dir(desk) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_suffix(".request.json") else {
+            continue;
+        };
+        let Ok(raw) = crate::run::read_whole(&entry.path()) else {
+            continue;
+        };
+        let _ = std::fs::remove_file(entry.path());
+        let outcome = match serde_json::from_str::<Request>(&raw) {
+            Ok(request) if request.schema_version == DESK_SCHEMA_VERSION => {
+                deliver_sealed(seal, bin, request.input.as_deref())
+            }
+            _ => crate::event::InterruptOutcome::Invalid,
+        };
+        let response = Response {
+            schema_version: DESK_SCHEMA_VERSION,
+            outcome,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&response) {
+            let _ = crate::run::replace_whole(&desk.join(format!("{id}.response.json")), &bytes);
+        }
+    }
+}
+
+/// Deliver one interrupt to the sealed member `seal` holds, from inside its
+/// domain: the interrupt process is started with the live area's
+/// `LiveArea::child_env()`, and everything it and this delivery said is kept in
+/// the domain's store. What is answered is the classification alone.
+fn deliver_sealed(
+    seal: &crate::sealed::Seal,
+    bin: &str,
+    input: Option<&str>,
+) -> crate::event::InterruptOutcome {
+    use crate::event::InterruptOutcome;
+    let text = match input {
+        Some(reference) => match seal.read_text(reference) {
+            Some(text) => Some(text),
+            None => return InterruptOutcome::Invalid,
+        },
+        None => None,
+    };
+    let Some(address) = seal.turn() else {
+        return InterruptOutcome::NoTurn;
+    };
+    let mut env = seal.child_env();
+    // The interrupt process reads its configuration by discovery, and a sealed
+    // one refuses a domain it cannot find declared: the member's own resolved
+    // config is where this run read the declaration from, so that is the
+    // user-level file it is pointed at.
+    env.push((
+        "ONEHARNESS_CONFIG".to_string(),
+        seal.scratch()
+            .join(crate::invoke::AGENT_CONFIG_FILE)
+            .display()
+            .to_string(),
+    ));
+    let (delivery, printed) = deliver_in(bin, &address, text.as_deref(), &env);
+    let said = match &delivery {
+        Delivery::Delivered => None,
+        Delivery::NoTurn(said) | Delivery::Failed(said) | Delivery::Invalid(said) => Some(said),
+    };
+    seal.keep(
+        "interrupt",
+        &serde_json::json!({
+            "outcome": delivery.outcome(),
+            "said": said,
+            "stdout": String::from_utf8_lossy(&printed.stdout),
+            "stderr": String::from_utf8_lossy(&printed.stderr),
+        }),
+    );
+    delivery.outcome()
 }
 
 /// oneharness's default session store as a run binds sockets under it: the

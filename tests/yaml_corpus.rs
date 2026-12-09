@@ -326,6 +326,7 @@ fn every_real_two_party_members_config_reads_back_to_what_it_did_before() {
             .join(case.file.trim_end_matches(".yaml"));
         let graph_dir = host.join("graphs");
         let context = oneagentgraph::invoke::Context {
+            domain: None,
             dir: &host,
             scratch: &scratch,
             graph_dir: Some(&graph_dir),

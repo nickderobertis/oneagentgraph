@@ -556,6 +556,10 @@ fn digest(value: &str) -> u64 {
 // field belonging to the *other* runner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MemberStarted {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// What runs this member, and what that runner is.
     #[serde(flatten)]
     pub runner: Runner,
@@ -690,6 +694,10 @@ impl Origin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreTurnContext {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// What the view is called: the member's own `label`, else its program.
     pub label: String,
     /// The argv the member declared, as declared.
@@ -803,6 +811,7 @@ impl Transcript {
         emitter.emit_with(
             EventKind::OneharnessSession,
             crate::member::as_payload(&OneharnessSession {
+                domain: None,
                 role,
                 turn,
                 identity,
@@ -863,6 +872,10 @@ impl TurnActivity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TurnStarted {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// Durable content location; content copies are absent when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<Transcript>,
@@ -894,6 +907,14 @@ pub struct TurnStarted {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TurnMessage {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// How many characters this turn's words ran to, on a sealed member's
+    /// message — whose `text` is empty; absent for an unsealed member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chars: Option<u64>,
     /// Durable content location; content copies are absent when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<Transcript>,
@@ -926,6 +947,10 @@ pub struct TurnMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JudgeDecided {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// The worker turn this decision is about, as [`TurnStarted::turn`].
     pub turn: u64,
     /// The judge's label within its panel — the one the graph gave it, or the
@@ -960,6 +985,10 @@ pub struct JudgeDecided {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JudgeVerdict {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// The judged member.
     pub member: String,
     /// The bar it was judged against: what `--bar-fingerprint` prints for it.
@@ -993,6 +1022,20 @@ pub enum VerdictWord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TurnActivity {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// oneharness's content-free classification of a tool event (`shell`,
+    /// `read`, `edit`, `search`, `web`, `agent`, `other`), on a sealed member's
+    /// activity; absent for an unsealed member and for an event that is no tool's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// How many characters this event's content ran to, on a sealed member's
+    /// activity — whose `name`, `detail` and `output` are empty; absent for an
+    /// unsealed member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chars: Option<u64>,
     /// Durable content location; content copies are absent when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<ActivityTranscript>,
@@ -1040,6 +1083,10 @@ pub struct TurnActivity {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TurnCompleted {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// The turn that ended, as [`TurnStarted::turn`].
     pub turn: u64,
     /// Who spoke: `assistant`, `user`, or `system`.
@@ -1091,6 +1138,15 @@ pub struct Usage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TurnInterrupted {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// What became of a sealed member's interrupt, as a classification — its
+    /// `reason` is empty, and the words are kept in the domain; absent for an
+    /// unsealed member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<InterruptOutcome>,
     /// The member whose turn was addressed. On the payload as well as in the
     /// labels, because that is what `docs/contract.md` names for this event.
     pub member: String,
@@ -1131,6 +1187,22 @@ pub struct TurnInterrupted {
 /// How a conversation accepted one note: onejudge's [`crate::note::Accepted`],
 /// by the word a consumer branches on.
 ///
+/// What became of one interrupt of a sealed member: the whole of what its
+/// `turn-interrupted` says, because the words a refusal or a failure carries
+/// can quote a child's output and so stay in the domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum InterruptOutcome {
+    /// The run took ownership of the redirection.
+    Delivered,
+    /// There was no controllable turn to reach.
+    NoTurn,
+    /// The delivery was attempted and failed.
+    Failed,
+    /// The redirection was not one oneharness would take.
+    Invalid,
+}
+
 /// Its own closed set rather than onejudge's type on the wire, because the event
 /// carries the party beside it rather than inside it, and a consumer reading
 /// `accepted` needs one string to compare.
@@ -1171,6 +1243,10 @@ impl NoteAccepted {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NoteAdmitted {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// The member the note was offered to.
     pub member: String,
     /// Who the note is for.
@@ -1189,6 +1265,10 @@ pub struct NoteAdmitted {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NoteWithdrawn {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// The member the note was offered to.
     pub member: String,
     /// The offer's id, as its [`NoteAdmitted`] named it. A scheduled note's
@@ -1227,6 +1307,10 @@ pub enum WithdrawnReason {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CronFired {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// The scheduled note whose clock fired, by its `id`; absent for a member's
     /// own schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1245,6 +1329,10 @@ pub struct CronFired {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CronReset {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// The scheduled note whose clock restarted, by its `id`; absent for a
     /// member's own schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1312,6 +1400,10 @@ impl UndeliveredReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FallbackAdvanced {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// The identity the chain moved past.
     pub identity: String,
     /// oneharness's classification of why it could not run.
@@ -1345,6 +1437,10 @@ pub struct FallbackAdvanced {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OneharnessSession {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// Which side of a two-party conversation made this invocation.
     pub role: Role,
     /// The turn it was made on, within that side.
@@ -1358,10 +1454,13 @@ pub struct OneharnessSession {
     /// id of the [`Artifact`] beside this payload.
     pub history_id: String,
     /// The history store the record was written into.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub history_dir: String,
     /// The project subdirectory of that store.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub history_project: String,
     /// The session file's own name, without its extension.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub history_session: String,
     /// Whether the emitter cut a text field of this payload at
     /// [`MAX_PAYLOAD_TEXT_BYTES`] — see [`JudgeDecided::truncated`].
@@ -1380,6 +1479,10 @@ pub struct OneharnessSession {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationContinued {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// The member whose agent side this is.
     pub member: String,
     /// The earlier run its namesake's conversation was looked for in.
@@ -1430,6 +1533,10 @@ pub const FRESH: &str = "fresh";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationCompacted {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// The member whose conversation this is.
     pub member: String,
     /// Which side: `agent` or `supervisor`.
@@ -1476,6 +1583,7 @@ impl ConversationCompacted {
     #[must_use]
     pub fn published(member: &str, outcome: &onejudge::SideCompaction) -> Option<Self> {
         Self::PUBLISHED.contains(&outcome.status).then(|| Self {
+            domain: None,
             member: member.to_string(),
             side: outcome.side,
             judge: outcome.judge.clone(),
@@ -1556,6 +1664,10 @@ impl From<onejudge::TelemetryRole> for Role {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemberDied {
+    /// The confidentiality domain the publishing member is sealed in; absent
+    /// for an unsealed member — see [`crate::sealed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// The liveness rule that fired.
     pub rule: String,
     /// What killed the member, classified.
@@ -1781,24 +1893,24 @@ macro_rules! payload_messages {
 }
 
 payload_messages! {
-    MemberStarted => MemberStarted, "member-started", 1;
-    PreTurnContext => PreTurnContext, "pre-turn-context", 1;
-    TurnStarted => TurnStarted, "turn-started", 2;
-    TurnActivity => TurnActivity, "turn-activity", 2;
-    TurnMessage => TurnMessage, "turn-message", 2;
-    TurnCompleted => TurnCompleted, "turn-completed", 1;
-    JudgeDecided => JudgeDecided, "judge-decided", 1;
-    TurnInterrupted => TurnInterrupted, "turn-interrupted", 1;
-    NoteAdmitted => NoteAdmitted, "note-admitted", 2;
-    NoteWithdrawn => NoteWithdrawn, "note-withdrawn", 2;
-    CronFired => CronFired, "cron-fired", 1;
-    CronReset => CronReset, "cron-reset", 1;
-    FallbackAdvanced => FallbackAdvanced, "fallback-advanced", 1;
-    OneharnessSession => OneharnessSession, "oneharness-session", 1;
-    MemberDied => MemberDied, "member-died", 1;
-    ConversationContinued => ConversationContinued, "conversation-continued", 1;
-    ConversationCompacted => ConversationCompacted, "conversation-compacted", 1;
-    JudgeVerdict => JudgeVerdict, "judge-verdict", 1;
+    MemberStarted => MemberStarted, "member-started", 2;
+    PreTurnContext => PreTurnContext, "pre-turn-context", 2;
+    TurnStarted => TurnStarted, "turn-started", 3;
+    TurnActivity => TurnActivity, "turn-activity", 3;
+    TurnMessage => TurnMessage, "turn-message", 3;
+    TurnCompleted => TurnCompleted, "turn-completed", 2;
+    JudgeDecided => JudgeDecided, "judge-decided", 2;
+    TurnInterrupted => TurnInterrupted, "turn-interrupted", 2;
+    NoteAdmitted => NoteAdmitted, "note-admitted", 3;
+    NoteWithdrawn => NoteWithdrawn, "note-withdrawn", 3;
+    CronFired => CronFired, "cron-fired", 2;
+    CronReset => CronReset, "cron-reset", 2;
+    FallbackAdvanced => FallbackAdvanced, "fallback-advanced", 2;
+    OneharnessSession => OneharnessSession, "oneharness-session", 2;
+    MemberDied => MemberDied, "member-died", 2;
+    ConversationContinued => ConversationContinued, "conversation-continued", 2;
+    ConversationCompacted => ConversationCompacted, "conversation-compacted", 2;
+    JudgeVerdict => JudgeVerdict, "judge-verdict", 2;
 }
 
 /// Stamps this process's events and writes them where the run said, through the
@@ -1823,6 +1935,11 @@ pub struct Emitter {
     /// What the run itself reads off every envelope it produces — admitted by
     /// the filter or not — before it is returned: the `reset_on` clocks.
     observer: Option<Observer>,
+    /// The confidentiality domain the member this emitter publishes for is
+    /// sealed in. Every payload it writes then leaves through
+    /// [`crate::sealed::outward`], the one rule for a sealed member's outward
+    /// strings, applied here so no publishing site can forget it.
+    domain: Option<Arc<str>>,
 }
 
 /// A reader of every envelope an [`Emitter`] produces, unfiltered.
@@ -1849,6 +1966,7 @@ impl Emitter {
             bus: onemessagebus::Emitter::new(stream, Source::from(SOURCE_WORD), sink),
             labels: Labels::default(),
             observer: None,
+            domain: None,
         }
     }
 
@@ -1865,6 +1983,7 @@ impl Emitter {
             bus: self.bus.clone(),
             labels: self.labels.clone(),
             observer: Some(observer),
+            domain: self.domain.clone(),
         }
     }
 
@@ -1890,6 +2009,7 @@ impl Emitter {
             bus: self.bus.clone().with_filter(filter),
             labels: self.labels.clone(),
             observer: self.observer.clone(),
+            domain: self.domain.clone(),
         }
     }
 
@@ -1917,7 +2037,24 @@ impl Emitter {
             bus: self.bus.clone(),
             labels: merged,
             observer: self.observer.clone(),
+            domain: self.domain.clone(),
         }
+    }
+
+    /// This emitter, publishing for a member sealed in `domain`: every payload
+    /// it writes carries `domain` and nothing but classification and activity.
+    #[must_use]
+    pub fn sealed_in(&self, domain: &str) -> Self {
+        Self {
+            domain: Some(domain.into()),
+            ..self.clone()
+        }
+    }
+
+    /// The domain this emitter's member is sealed in, when it is.
+    #[must_use]
+    pub fn domain(&self) -> Option<&str> {
+        self.domain.as_deref()
     }
 
     /// The stream id every envelope this emitter writes carries.
@@ -1976,6 +2113,10 @@ impl Emitter {
         artifacts: Vec<Artifact>,
     ) -> Envelope {
         let stamped = self.bus.clone().with_labels(self.stamp_session(kind));
+        let (payload, artifacts) = match &self.domain {
+            Some(domain) => crate::sealed::outward(domain, kind, &payload, artifacts),
+            None => (payload, artifacts),
+        };
         let envelope = match stamped.try_emit(kind, payload, artifacts) {
             Ok(envelope) => envelope,
             Err(unrecorded) => unrecorded.envelope,
@@ -2550,6 +2691,7 @@ mod tests {
         let recorder = Recorder::default();
         let emitter = Emitter::new("s", Box::new(recorder.clone()));
         let decided = JudgeDecided {
+            domain: None,
             turn: 1,
             judge: "lint".into(),
             kind: "llmlint".into(),

@@ -374,6 +374,9 @@ fn a_turn_activity_payload_carries_the_documented_call_or_observation() {
     );
 
     let call = TurnActivity {
+        domain: None,
+        chars: None,
+        category: None,
         transcript: None,
         kind: "tool_call".to_string(),
         name: Some("Bash".to_string()),
@@ -511,6 +514,7 @@ fn a_turn_started_payload_names_the_turn_and_what_it_answers() {
     );
 
     let started = TurnStarted {
+        domain: None,
         transcript: None,
         turn: 3,
         role: "assistant".to_string(),
@@ -622,6 +626,8 @@ fn a_turn_message_payload_carries_one_partys_own_words() {
     );
 
     let message = TurnMessage {
+        domain: None,
+        chars: None,
         transcript: None,
         turn: 1,
         role: "assistant".to_string(),
@@ -674,6 +680,7 @@ fn a_turn_completed_payload_carries_one_turns_own_usage() {
     );
 
     let completed = TurnCompleted {
+        domain: None,
         turn: 2,
         role: "user".to_string(),
         usage: Usage {
@@ -798,6 +805,8 @@ fn a_turn_interrupted_payload_names_the_member_and_whether_it_landed() {
     );
 
     let delivered = TurnInterrupted {
+        outcome: None,
+        domain: None,
         member: "worker".to_string(),
         delivered: true,
         input_bytes: 31,
@@ -818,6 +827,8 @@ fn a_turn_interrupted_payload_names_the_member_and_whether_it_landed() {
     );
 
     let refused = TurnInterrupted {
+        outcome: None,
+        domain: None,
         member: "worker".to_string(),
         delivered: false,
         input_bytes: 0,
@@ -1069,7 +1080,9 @@ fn the_documented_continuation_surface_is_the_one_this_build_exports() {
         context_tokens,
         context_tokens_after,
         truncated,
+        domain,
     } = payload.clone();
+    let _: Option<String> = domain;
     let _: (
         String,
         RunId,
@@ -1487,7 +1500,9 @@ fn the_documented_conversation_compacted_payload_is_the_one_this_build_publishes
         context_tokens_after,
         reason,
         truncated,
+        domain,
     } = payload.clone();
+    let _: Option<String> = domain;
     // Each field at the type the contract declares it with.
     let _: String = member;
     let _: onejudge::CompactionSide = side;
@@ -1646,6 +1661,8 @@ fn the_documented_note_payloads_are_the_ones_this_build_publishes() {
 
     // An interrupt, which offers nothing, gains no field.
     let interrupt = TurnInterrupted {
+        outcome: None,
+        domain: None,
         member: "worker".to_string(),
         delivered: true,
         input_bytes: 3,
@@ -1776,6 +1793,7 @@ fn a_fallback_advanced_payload_names_the_identity_and_the_classified_reason() {
     );
 
     let advanced = FallbackAdvanced {
+        domain: None,
         identity: "codex".to_string(),
         reason: "quota".to_string(),
         role: None,
@@ -2031,6 +2049,7 @@ fn a_member_died_payload_carries_every_documented_field() {
     }
 
     let exited = MemberDied {
+        domain: None,
         rule: "activity-watchdog".to_string(),
         cause: Cause::Exited,
         detail: "harness failed (quota)".to_string(),
@@ -2086,6 +2105,7 @@ fn a_member_died_payload_carries_every_documented_field() {
     // exit status, no disposition, and no standard error, and says why it died
     // through the two fields that answer for every member instead.
     let in_process = MemberDied {
+        domain: None,
         rule: "provider-failure".to_string(),
         cause: Cause::Quota,
         detail: "provider error (respond): the subscription is exhausted".to_string(),
@@ -2640,6 +2660,7 @@ fn the_documented_graph_round_trips_through_the_config_schema() {
     assert_eq!(
         worker,
         &OnejudgeMember {
+            domain: None,
             base_config: ConfigRef("./onejudge.base.yaml".to_string()),
             persona: Some(ConfigRef("https://example.com/engineer.yaml".to_string())),
             task: None,
@@ -2706,6 +2727,7 @@ fn the_documented_graph_round_trips_through_the_config_schema() {
     assert_eq!(
         reporter,
         &OneharnessMember {
+            domain: None,
             oneharness_config: ConfigRef("./oneharness.toml".to_string()),
             persona: Some(ConfigRef("./reporter.yaml".to_string())),
             task: None,
@@ -3005,6 +3027,7 @@ fn a_pre_turn_context_payload_carries_the_documented_view() {
     }
 
     let captured = PreTurnContext {
+        domain: None,
         label: "queue".to_string(),
         command: vec!["./views/queue-depth".to_string(), "--json".to_string()],
         outcome: PreTurnOutcome::Captured,
@@ -3496,6 +3519,7 @@ fn a_member_started_payload_describes_its_runner_and_its_deferred_delay() {
     }
 
     let library = MemberStarted {
+        domain: None,
         runner: Runner::Library {
             engine: "onejudge".to_string(),
             config: "/scratch/onejudge.yaml".to_string(),
@@ -3521,6 +3545,7 @@ fn a_member_started_payload_describes_its_runner_and_its_deferred_delay() {
     );
 
     let deferred = MemberStarted {
+        domain: None,
         runner: Runner::Process {
             program: "oneharness".to_string(),
             args: vec![
@@ -3587,6 +3612,7 @@ fn the_documented_task_token_expands_into_a_members_own_task() {
     .expect("a member");
     let scratch = workspace.path().join("scratch");
     let context = oneagentgraph::invoke::Context {
+        domain: None,
         dir: workspace.path(),
         scratch: &scratch,
         graph_dir: Some(workspace.path()),

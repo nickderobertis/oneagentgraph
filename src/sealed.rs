@@ -1,0 +1,1038 @@
+//! Sealed members: a member whose every side runs inside one oneharness
+//! **confidentiality domain**.
+//!
+//! A domain is a name and oneharness's policy for it. Nothing here decides what
+//! one protects, whom it bills, or which harness it clears — oneharness owns
+//! that, and onejudge owns what a sealed *conversation* does. What lives here is
+//! this crate's three parts of it:
+//!
+//! * **which domain a member is sealed in** ([`member_domain`], the one answer
+//!   `validate`, `run` and an embedding host all read), and the refusals that
+//!   keep one member in one domain;
+//! * **where a sealed member runs** ([`Seal`]): the live area this process
+//!   inherited from its opener, else one opened for the member and closed when
+//!   it settles, with the member's scratch under `agentgraph/<member>` inside
+//!   it;
+//! * **the one rule for every outward string** ([`outward`]): what a sealed
+//!   member publishes carries classification and activity only, and the full
+//!   text is kept in the domain store ([`Seal::keep`]).
+//!
+//! This crate never names the variable a live area travels in:
+//! [`LiveArea::child_env`] is the only source of it.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use oneharness_core::domain::config::FileConfig;
+use oneharness_core::io::confidentiality::{Domain, LiveArea, SealedRef};
+use serde_json::{Map, Value};
+
+use crate::config::{ConfigRef, GraphConfig, JudgeSide, Member};
+use crate::error::Error;
+use crate::event::{Artifact, EventKind};
+use crate::resolve::Resolver;
+
+/// The directory, inside a live area, every sealed member's scratch sits under.
+pub const SCRATCH_ROOT: &str = "agentgraph";
+
+/// The store kind this crate keeps a sealed member's full text under, so a
+/// reference reads `<domain>:agentgraph/<id>`.
+pub const STORE_KIND: &str = "agentgraph";
+
+/// The reader label this crate's own reads of the domain store are audited
+/// under.
+pub const READER: &str = "oneagentgraph";
+
+/// The domain oneharness's own environment override names, read exactly as
+/// oneharness reads it — through its `from_env`, never by naming the variable
+/// here.
+pub(crate) fn ambient() -> Option<String> {
+    oneharness_core::domain::config::from_env(|name| std::env::var(name).ok())
+        .ok()
+        .flatten()
+        .and_then(|config| config.domain)
+        .filter(|domain| !domain.is_empty())
+}
+
+/// One harness side of a member: what a refusal calls it, and the config it
+/// names.
+struct Side<'a> {
+    /// `worker`, or `judge[<label>]` — onejudge's own spelling of a side.
+    name: String,
+    config: &'a ConfigRef,
+}
+
+/// Every harness side `member` has, the worker first and each harness judge in
+/// list order.
+fn sides(member: &Member) -> Vec<Side<'_>> {
+    match member {
+        Member::Oneharness(member) => vec![Side {
+            name: "worker".to_string(),
+            config: &member.oneharness_config,
+        }],
+        Member::Onejudge(member) => {
+            let mut all = vec![Side {
+                name: "worker".to_string(),
+                config: &member.agent.oneharness_config,
+            }];
+            for (index, judge) in member.judge.iter().enumerate() {
+                if let JudgeSide::Harness(harness) = judge {
+                    all.push(Side {
+                        name: format!(
+                            "judge[{}]",
+                            crate::invoke::judge_file_label(&member.judge, index)
+                        ),
+                        config: &harness.oneharness_config,
+                    });
+                }
+            }
+            all
+        }
+    }
+}
+
+/// The configuration one side's file says, as oneharness layers it: the file
+/// and its `extends` chain, **without** the environment's overrides — what the
+/// file itself seals the side in is a different fact from what the process it
+/// is read in does.
+fn own_config(
+    reference: &ConfigRef,
+    graph_dir: Option<&Path>,
+    resolver: &mut Resolver,
+) -> Result<FileConfig, String> {
+    use oneharness_core::domain::config::{merge, parse, ENV_SOURCE};
+    if crate::resolve::is_remote(reference) {
+        // A fetched config has no directory for an `extends` to mean anything
+        // against, so its own text is the whole of what it says.
+        let resolved = resolver
+            .resolve(reference, graph_dir)
+            .map_err(|err| err.to_string())?;
+        return parse(&resolved.content);
+    }
+    let path = crate::resolve::local_path(reference, graph_dir);
+    let start = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let layers = oneharness_core::io::config::load_layers(&[path], false, &start)
+        .map_err(|err| err.to_string())?;
+    Ok(layers
+        .into_iter()
+        .filter(|(source, _)| source != ENV_SOURCE)
+        .fold(FileConfig::default(), |config, (_, layer)| {
+            merge(config, layer)
+        }))
+}
+
+/// What one member resolved to: its domain, and the declaration that domain is
+/// opened from.
+pub(crate) struct Resolved {
+    /// The domain the member is sealed in, or `None` for an unsealed one.
+    pub(crate) domain: Option<String>,
+    /// The worker side's own configuration, which is where the domain's
+    /// declaration is read from when the member is sealed.
+    worker: FileConfig,
+}
+
+/// Resolve `name`'s domain against `graph_dir`, refusing a member this crate
+/// cannot hold to one domain.
+pub(crate) fn resolve(
+    graph: &GraphConfig,
+    name: &str,
+    graph_dir: Option<&Path>,
+    resolver: &mut Resolver,
+) -> Result<Resolved, Error> {
+    let member = graph.members.get(name).ok_or_else(|| {
+        Error::InvalidConfig(format!("this graph has no member called {name:?}"))
+    })?;
+    let field = member.domain().map(str::to_string);
+    let ambient = ambient();
+    if let (Some(field), Some(ambient)) = (&field, &ambient) {
+        if field != ambient {
+            return Err(Error::InvalidConfig(format!(
+                "member {name:?}: `domain` names {field:?}, but this process runs inside domain \
+                 {ambient:?} and every member it runs is sealed there — one process holds one \
+                 domain"
+            )));
+        }
+    }
+    let mut resolved = Vec::new();
+    let mut worker = FileConfig::default();
+    for side in sides(member) {
+        let config = own_config(side.config, graph_dir, resolver).map_err(|why| {
+            Error::InvalidConfig(format!(
+                "member {name:?}: the oneharness configuration of side {} could not be read, so \
+                 the member cannot be shown to hold one domain: {why}",
+                side.name
+            ))
+        })?;
+        let own = config.domain.clone().filter(|domain| !domain.is_empty());
+        if let (Some(field), Some(own)) = (&field, &own) {
+            if field != own {
+                return Err(Error::InvalidConfig(format!(
+                    "member {name:?}: `domain` names {field:?}, but side {}'s own oneharness \
+                     configuration names domain {own:?} — a member is sealed in one domain",
+                    side.name
+                )));
+            }
+        }
+        let domain = ambient.clone().or_else(|| field.clone()).or(own);
+        if side.name == "worker" {
+            worker = config;
+        }
+        resolved.push((side.name, domain));
+    }
+    if resolved.windows(2).any(|pair| pair[0].1 != pair[1].1) {
+        let each: Vec<String> = resolved
+            .iter()
+            .map(|(side, domain)| format!("{side}={}", domain.as_deref().unwrap_or("none")))
+            .collect();
+        return Err(Error::InvalidConfig(format!(
+            "member {name:?}: sealed sides differ: {} — every side of a member is sealed in one \
+             domain, or none is",
+            each.join(" ")
+        )));
+    }
+    let domain = resolved.into_iter().next().and_then(|(_, domain)| domain);
+    if let (Some(domain), Member::Onejudge(member)) = (&domain, member) {
+        if let Some(index) = member
+            .judge
+            .iter()
+            .position(|judge| matches!(judge, JudgeSide::Llmlint(_)))
+        {
+            return Err(Error::InvalidConfig(format!(
+                "member {name:?} is sealed in domain {domain:?} and refuses llmlint side {}: it \
+                 selects its own harness, so it cannot be sealed",
+                crate::invoke::judge_file_label(&member.judge, index)
+            )));
+        }
+    }
+    Ok(Resolved { domain, worker })
+}
+
+/// [`crate::config::member_domain`], against the graph document's own
+/// directory when the caller has one.
+pub(crate) fn member_domain(
+    graph: &GraphConfig,
+    member: &str,
+    graph_dir: Option<&Path>,
+) -> Result<Option<String>, Error> {
+    resolve(graph, member, graph_dir, &mut Resolver::new()).map(|resolved| resolved.domain)
+}
+
+/// Every member's domain, each held to the rules [`resolve`] refuses by — the
+/// half of validation that needs the graph document's directory, run by
+/// `validate` and by `run` before anything is created or started.
+///
+/// # Errors
+///
+/// [`Error::InvalidConfig`] naming the first member that cannot be held to one
+/// domain.
+pub fn validate(
+    graph: &GraphConfig,
+    graph_dir: Option<&Path>,
+) -> Result<std::collections::BTreeMap<String, Option<String>>, Error> {
+    let mut resolver = Resolver::new();
+    graph
+        .members
+        .keys()
+        .map(|name| {
+            resolve(graph, name, graph_dir, &mut resolver)
+                .map(|resolved| (name.clone(), resolved.domain))
+        })
+        .collect()
+}
+
+/// A classification of why a domain could not be used — oneharness's own, which
+/// carries no path, key or diagnostic by design.
+fn failure(error: &oneharness_core::io::confidentiality::DomainError) -> &'static str {
+    use oneharness_core::io::confidentiality::DomainError;
+    match error {
+        DomainError::Invalid => "invalid",
+        DomainError::Io => "io",
+        DomainError::Key => "key",
+        DomainError::Authentication => "authentication",
+    }
+}
+
+/// A name no other run on this host uses, in the grammar a sealed component
+/// takes.
+fn unique_id(prefix: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    format!(
+        "agentgraph-{prefix}-{nanos:x}-{pid:x}-{n:x}",
+        pid = std::process::id(),
+        n = NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// One sealed member's hold on its domain: the live area it runs in, the
+/// scratch inside it, and the store its full text is kept in.
+pub struct Seal {
+    domain: Domain,
+    live: LiveArea,
+    /// Whether this process opened the area, and so closes it.
+    owned: bool,
+    scratch: PathBuf,
+    /// Where the member's controllable turn is addressed right now, held here
+    /// rather than in the run's state directory: it is a location inside the
+    /// domain, and only this process delivers an interrupt to it.
+    turn: Mutex<Option<crate::control::Address>>,
+}
+
+impl std::fmt::Debug for Seal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Seal")
+            .field("domain", &self.domain.name())
+            .field("owned", &self.owned)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Seal {
+    /// Enter `member`'s domain: the live area this process inherited from its
+    /// opener, else one opened for the member.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] carrying the member, the domain and oneharness's
+    /// own classification — never a path — when the domain is undeclared where
+    /// the member's worker configuration is read, its key is unavailable, or
+    /// its live area cannot be used.
+    pub(crate) fn enter(member: &str, resolved: &Resolved) -> Result<Option<Arc<Self>>, Error> {
+        let Some(name) = &resolved.domain else {
+            return Ok(None);
+        };
+        let refused = |kind: &str| {
+            Error::InvalidConfig(format!(
+                "member {member:?} cannot use domain {name:?}: {kind}"
+            ))
+        };
+        let mut config = resolved.worker.clone();
+        config.domain = Some(name.clone());
+        let domain = Domain::from_config(&config)
+            .map_err(|error| refused(failure(&error)))?
+            .ok_or_else(|| refused("invalid"))?;
+        // Before anything runs: a domain whose key is unavailable would leave a
+        // member with nowhere to keep its report.
+        domain.store().map_err(|error| refused(failure(&error)))?;
+        let (live, owned) = match domain
+            .inherited_live()
+            .map_err(|error| refused(failure(&error)))?
+        {
+            Some(live) => (live, false),
+            None => (
+                domain
+                    .open_live(&unique_id("live"))
+                    .map_err(|error| refused(failure(&error)))?,
+                true,
+            ),
+        };
+        let scratch = live.path().join(SCRATCH_ROOT).join(member);
+        if std::fs::create_dir_all(&scratch).is_err() {
+            if owned {
+                let _ = live.close();
+            }
+            return Err(refused("io"));
+        }
+        Ok(Some(Arc::new(Self {
+            domain,
+            live,
+            owned,
+            scratch,
+            turn: Mutex::new(None),
+        })))
+    }
+
+    /// The domain's name — the label every outward payload carries.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.domain.name()
+    }
+
+    /// The member's scratch, inside the live area: where its resolved configs
+    /// are written, and what its processes are stamped with.
+    #[must_use]
+    pub fn scratch(&self) -> &Path {
+        &self.scratch
+    }
+
+    /// Whether this process opened the live area — and so whether the member
+    /// has to run in a process of its own to be inside it.
+    #[must_use]
+    pub fn owned(&self) -> bool {
+        self.owned
+    }
+
+    /// What every process started for this member is started with.
+    #[must_use]
+    pub fn child_env(&self) -> Vec<(String, String)> {
+        self.live.child_env()
+    }
+
+    /// Keep `document` in the domain store and answer the reference naming it,
+    /// or `None` when the store refused — a classification the caller reports
+    /// as an absent reference, never as the store's own words.
+    pub fn keep(&self, what: &str, document: &Value) -> Option<SealedRef> {
+        let mut bytes = serde_json::to_vec(&serde_json::json!({
+            "type": format!("agentgraph-{what}"),
+            "document": document,
+        }))
+        .ok()?;
+        bytes.push(b'\n');
+        self.domain
+            .store()
+            .and_then(|store| store.put(STORE_KIND, &unique_id(what), &bytes))
+            .ok()
+    }
+
+    /// Read back what [`keep`](Self::keep) stored under `reference`.
+    pub fn read(&self, reference: &SealedRef) -> Option<Value> {
+        let bytes = self
+            .domain
+            .store()
+            .and_then(|store| store.get(reference, READER))
+            .ok()?;
+        serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .map(|mut stored| stored["document"].take())
+    }
+
+    /// Read back the text [`keep_outside`] stored under `reference`.
+    pub(crate) fn read_text(&self, reference: &str) -> Option<String> {
+        let reference: SealedRef = reference.parse().ok()?;
+        let bytes = self
+            .domain
+            .store()
+            .and_then(|store| store.get(&reference, READER))
+            .ok()?;
+        String::from_utf8(bytes).ok()
+    }
+
+    /// Take `turn` as where this member's turn is addressed, and answer what
+    /// the run's state directory records of it: that the member is sealed, or
+    /// that it has no lever — never the address, and never oneharness's own
+    /// words for a refusal, which are kept in the store.
+    pub(crate) fn record_turn(&self, turn: &crate::control::Turn) -> crate::control::Turn {
+        use crate::control::Turn;
+        let mut held = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        match turn {
+            Turn::Open { address } => {
+                *held = Some(address.clone());
+                Turn::Sealed {
+                    domain: self.name().to_string(),
+                }
+            }
+            Turn::Unavailable { reason } => {
+                // onejudge reports a sealed conversation's control as the token
+                // `sealed` on its finished report: the turn that was open is
+                // over, and that is no refusal to record.
+                if reason != NO_LEVER {
+                    self.keep("control-unavailable", &Value::String(reason.clone()));
+                }
+                *held = None;
+                Turn::Unavailable {
+                    reason: NO_LEVER.to_string(),
+                }
+            }
+            Turn::Sealed { domain } => Turn::Sealed {
+                domain: domain.clone(),
+            },
+        }
+    }
+
+    /// Where this member's controllable turn is addressed, when one is open.
+    pub(crate) fn turn(&self) -> Option<crate::control::Address> {
+        self.turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Leave the area once the member has settled for good: one this process
+    /// opened is removed, with everything in it; an inherited one is its
+    /// opener's, so only this member's own scratch inside it goes.
+    pub(crate) fn leave(&self) {
+        if self.owned {
+            let _ = self.live.clone().close();
+        } else {
+            let _ = std::fs::remove_dir_all(&self.scratch);
+        }
+    }
+
+    /// `outcome` as it leaves the domain: a death keeps its classification,
+    /// and why a member could not start — prose that can name a path — is kept
+    /// in the store and answered as the fixed [`UNSTARTABLE`].
+    pub(crate) fn outcome(&self, outcome: crate::member::Outcome) -> crate::member::Outcome {
+        use crate::member::{Death, Outcome};
+        match outcome {
+            Outcome::Died(death) => {
+                let full = serde_json::to_value(&death.payload).unwrap_or(Value::Null);
+                // Already its classification when it crossed from a hosted
+                // member's process, which kept the words itself.
+                if death.payload.domain.is_none() {
+                    self.keep("death", &full);
+                }
+                let shaped = full.as_object().map(|payload| {
+                    outward(self.name(), EventKind::MemberDied, payload, Vec::new()).0
+                });
+                let payload = shaped
+                    .and_then(|shaped| serde_json::from_value(Value::Object(shaped)).ok())
+                    .unwrap_or(death.payload);
+                Outcome::Died(Death {
+                    rule: death.rule,
+                    payload,
+                })
+            }
+            Outcome::Unstartable(reason) => {
+                if reason != UNSTARTABLE {
+                    self.keep("unstartable", &Value::String(reason));
+                }
+                Outcome::Unstartable(UNSTARTABLE.to_string())
+            }
+            settled => settled,
+        }
+    }
+}
+
+/// What a sealed member's control record says when it has no lever: why is
+/// oneharness's own words, and those are kept in the store.
+pub const NO_LEVER: &str = "the sealed member opened no controllable turn";
+
+/// Put `text` into `domain`'s store from a process **outside** the domain, and
+/// answer the reference naming it.
+///
+/// The one thing such a process may do with a domain: add to it. The domain is
+/// opened through oneharness's own config discovery — the user-level file and
+/// the project file above the directory this process runs in, where a host
+/// declares its domains — because the member's resolved config is inside the
+/// live area and this process is not told where that is. `None` when the domain
+/// is not declared there or its key is unavailable; nothing is written anywhere
+/// then.
+pub(crate) fn keep_outside(domain: &str, what: &str, text: &str) -> Option<SealedRef> {
+    use oneharness_core::domain::config::merge;
+    let start = std::env::current_dir().ok()?;
+    let config = oneharness_core::io::config::load_layers(&[], false, &start)
+        .ok()?
+        .into_iter()
+        .fold(FileConfig::default(), |config, (_, layer)| {
+            merge(config, layer)
+        });
+    let declaration = config.domains.get(domain)?.clone();
+    Domain::new(domain.to_string(), declaration)
+        .ok()?
+        .store()
+        .and_then(|store| store.put(STORE_KIND, &unique_id(what), text.as_bytes()))
+        .ok()
+}
+
+/// What a sealed member that could not be started is recorded as: the reason
+/// itself can name a path under the domain's root, so it is kept in the store.
+pub const UNSTARTABLE: &str = "the sealed member could not be started; why is kept in its domain";
+
+/// One registered member: its seal, and — when its run is hosted in a process
+/// of its own — what that process is told to run.
+struct Entry {
+    seal: Arc<Seal>,
+    host: Option<crate::host::Spec>,
+    /// The `oneharness` this member's interrupts are delivered through.
+    oneharness_bin: String,
+}
+
+fn registry() -> &'static Mutex<HashMap<PathBuf, Entry>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Entry>>> = OnceLock::new();
+    REGISTRY.get_or_init(Mutex::default)
+}
+
+/// The seal of the member whose state directory is `state`, when it is sealed.
+///
+/// Keyed by the state directory — `<run>/members/<member>`, the path every
+/// module already knows a member by — for the reason
+/// [`crate::scheduled`]'s registry is: a member's seal is run-time state its
+/// engines read, and threading it through every signature between the run and
+/// them would put a domain in the path of every unsealed member too.
+pub(crate) fn of(state: &Path) -> Option<Arc<Seal>> {
+    registry()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(state)
+        .map(|entry| Arc::clone(&entry.seal))
+}
+
+/// The interrupt desk of the member whose state directory is `state`, opened
+/// for as long as the answer is held — `None` for an unsealed member, whose
+/// interrupts are delivered by the process that asks.
+pub(crate) fn desk(state: &Path) -> Option<crate::control::Desk> {
+    let (seal, bin) = {
+        let registry = registry().lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = registry.get(state)?;
+        (Arc::clone(&entry.seal), entry.oneharness_bin.clone())
+    };
+    crate::control::Desk::open(state, seal, bin)
+}
+
+/// The seal and the spec of the member whose state directory is `state`, when
+/// its run is hosted in a process of its own — see [`crate::host`].
+pub(crate) fn hosted(state: &Path) -> Option<(Arc<Seal>, crate::host::Spec)> {
+    let registry = registry().lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = registry.get(state)?;
+    Some((Arc::clone(&entry.seal), entry.host.clone()?))
+}
+
+/// The directory a member's processes are stamped with and its resolved configs
+/// are written to: its sealed scratch when it has one, else its state directory.
+pub(crate) fn stamp(state: &Path) -> PathBuf {
+    of(state).map_or_else(|| state.to_path_buf(), |seal| seal.scratch.clone())
+}
+
+/// The seals one process registered, forgotten when it is done with them on
+/// any path.
+pub(crate) struct Registered {
+    states: Vec<PathBuf>,
+    /// Whether each member's area is left as its seal is forgotten: a run's
+    /// own, and never a hosted member's process, whose area is its parent's.
+    leave: bool,
+}
+
+impl Registered {
+    /// The seals of a run, each left when the run returns.
+    pub(crate) fn of_a_run() -> Self {
+        Self {
+            states: Vec::new(),
+            leave: true,
+        }
+    }
+
+    /// The one seal of a hosted member's own process, which leaves nothing:
+    /// the process that started it opened the area and closes it.
+    pub(crate) fn of_a_hosted_member() -> Self {
+        Self {
+            states: Vec::new(),
+            leave: false,
+        }
+    }
+
+    /// Register `seal` as the one `state`'s member runs under, hosted as `host`
+    /// says when its run needs a process of its own.
+    pub(crate) fn register(
+        &mut self,
+        state: &Path,
+        seal: Arc<Seal>,
+        host: Option<crate::host::Spec>,
+        oneharness_bin: &str,
+    ) {
+        registry()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                state.to_path_buf(),
+                Entry {
+                    seal,
+                    host,
+                    oneharness_bin: oneharness_bin.to_string(),
+                },
+            );
+        self.states.push(state.to_path_buf());
+    }
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        let mut registry = registry().lock().unwrap_or_else(PoisonError::into_inner);
+        for state in &self.states {
+            if let Some(entry) = registry.remove(state) {
+                if self.leave {
+                    entry.seal.leave();
+                }
+            }
+        }
+    }
+}
+
+/// Leave the live area of the member whose state directory is `state`, once it
+/// has settled for good. Its seal stays registered, so anything still asking
+/// reads the same domain; a second leave removes nothing further.
+pub(crate) fn settle(state: &Path) {
+    if let Some(seal) = of(state) {
+        seal.leave();
+    }
+}
+
+/// `payload` holding only `kept`, each as it was written.
+fn only(payload: &Map<String, Value>, kept: &[&str]) -> Map<String, Value> {
+    kept.iter()
+        .filter_map(|key| {
+            payload
+                .get(*key)
+                .map(|value| ((*key).to_string(), value.clone()))
+        })
+        .collect()
+}
+
+/// How many characters the text at `key` runs to, or `0` for no text.
+fn chars_of(payload: &Map<String, Value>, key: &str) -> u64 {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .map_or(0, |text| text.chars().count() as u64)
+}
+
+/// `text` when it is one snake_case or kebab-case token, else `unclassified`:
+/// a classification leaves a domain, and prose does not.
+pub(crate) fn token(text: &str) -> String {
+    let classified = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if classified {
+        text.to_string()
+    } else {
+        "unclassified".to_string()
+    }
+}
+
+/// One payload as it leaves `domain`: **the one rule for every outward
+/// string**, applied where every envelope a sealed member publishes is
+/// stamped.
+///
+/// An allow-list per kind rather than a deny-list: what survives is named
+/// here, so a field a payload gains later is withheld until this function says
+/// it is a classification. Kinds, outcomes, rules, causes, exit statuses,
+/// identities, failure kinds, counts and timing survive; prose, a child's
+/// output, a candidate's own words and every path do not. Exhaustive over
+/// [`EventKind`], so a kind added to the vocabulary fails this build until it
+/// is decided.
+pub(crate) fn outward(
+    domain: &str,
+    kind: EventKind,
+    payload: &Map<String, Value>,
+    artifacts: Vec<Artifact>,
+) -> (Map<String, Value>, Vec<Artifact>) {
+    let empty = || Value::String(String::new());
+    let mut artifacts = artifacts;
+    let mut shaped = match kind {
+        EventKind::GraphStarted | EventKind::GraphSettled => payload.clone(),
+        EventKind::MemberStarted => {
+            let mut shaped = only(payload, &["runner", "engine", "start_after"]);
+            // Where the member's config and worktree are is a path, and its
+            // scratch is under the domain's root.
+            for key in ["config", "worktree"] {
+                if payload.contains_key(key) {
+                    shaped.insert(key.to_string(), empty());
+                }
+            }
+            shaped
+        }
+        EventKind::MemberHeartbeat => payload.clone(),
+        EventKind::TurnStarted => {
+            let mut shaped = only(payload, &["turn", "role", "started_at", "origin"]);
+            shaped.insert("instruction".into(), empty());
+            shaped
+        }
+        EventKind::TurnMessage => {
+            let chars = payload
+                .get("chars")
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| chars_of(payload, "text"));
+            let mut shaped = only(payload, &["turn", "role", "origin"]);
+            shaped.insert("text".into(), empty());
+            shaped.insert("chars".into(), Value::from(chars));
+            shaped
+        }
+        EventKind::TurnActivity => {
+            let chars = payload.get("chars").and_then(Value::as_u64).unwrap_or_else(|| {
+                chars_of(payload, "name") + chars_of(payload, "detail") + chars_of(payload, "output")
+            });
+            let mut shaped = only(payload, &["kind", "index", "category"]);
+            shaped.insert("chars".into(), Value::from(chars));
+            for key in ["name", "detail", "output"] {
+                shaped.insert(key.into(), empty());
+            }
+            shaped
+        }
+        EventKind::TurnCompleted => {
+            only(payload, &["turn", "role", "usage", "started_at", "finished_at"])
+        }
+        EventKind::JudgeDecided => {
+            let mut shaped = only(payload, &["turn", "judge", "kind", "decision"]);
+            shaped.insert("reason".into(), empty());
+            shaped
+        }
+        EventKind::TurnInterrupted => {
+            let mut shaped = only(
+                payload,
+                &[
+                    "member",
+                    "delivered",
+                    "input_bytes",
+                    "outcome",
+                    "offer",
+                    "accepted",
+                    "party",
+                ],
+            );
+            if payload.contains_key("reason") {
+                shaped.insert("reason".into(), empty());
+            }
+            shaped
+        }
+        EventKind::NoteAdmitted => only(payload, &["member", "addressee", "offer", "scheduled_note"]),
+        EventKind::NoteWithdrawn => only(payload, &["member", "offer", "reason", "scheduled_note"]),
+        EventKind::CronFired => only(payload, &["scheduled_note", "undelivered"]),
+        EventKind::CronReset => only(payload, &["scheduled_note", "cause"]),
+        EventKind::FallbackAdvanced => {
+            let mut shaped = only(payload, &["identity", "role", "turn"]);
+            shaped.insert(
+                "reason".into(),
+                Value::String(token(
+                    payload.get("reason").and_then(Value::as_str).unwrap_or(""),
+                )),
+            );
+            shaped
+        }
+        EventKind::OneharnessSession => {
+            // The history's id names it inside the domain; where it is filed
+            // locates the store, and its size is the store's to say.
+            for artifact in &mut artifacts {
+                artifact.bytes = 0;
+            }
+            only(payload, &["role", "turn", "identity", "history_id"])
+        }
+        EventKind::PreTurnContext => {
+            only(payload, &["label", "command", "outcome", "bytes", "truncated"])
+        }
+        EventKind::MemberDied => {
+            let mut shaped = only(payload, &["rule", "cause", "exit_code", "disposition"]);
+            shaped.insert("detail".into(), empty());
+            if let Some(Value::Array(candidates)) = payload.get("candidates") {
+                let kept: Vec<Value> = candidates
+                    .iter()
+                    .map(|candidate| {
+                        serde_json::json!({
+                            "identity": candidate.get("identity").cloned().unwrap_or(Value::Null),
+                            "failure_kind":
+                                candidate.get("failure_kind").cloned().unwrap_or(Value::Null),
+                            "detail": "",
+                        })
+                    })
+                    .collect();
+                shaped.insert("candidates".into(), Value::Array(kept));
+            }
+            shaped
+        }
+        EventKind::MemberSettled => {
+            // Each verdict keeps its kind and value; a criterion and a reason
+            // are the conversation's own words.
+            let mut shaped = only(payload, &["completed", "bar_fingerprint", "sealed_report"]);
+            let verdicts: Vec<Value> = payload
+                .get("verdict")
+                .and_then(Value::as_array)
+                .map(|verdicts| {
+                    verdicts
+                        .iter()
+                        .map(|verdict| {
+                            let mut kept = verdict.clone();
+                            if let Some(named) = kept.as_object_mut() {
+                                if named.contains_key("criterion") {
+                                    named.insert("criterion".into(), empty());
+                                }
+                                if let Some(Value::Object(inner)) = named.get_mut("verdict") {
+                                    if inner.contains_key("reason") {
+                                        inner.insert("reason".into(), empty());
+                                    }
+                                }
+                            }
+                            kept
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            shaped.insert("verdict".into(), Value::Array(verdicts));
+            shaped.insert(
+                "completion_reason".into(),
+                match payload.get("completion_reason").and_then(Value::as_str) {
+                    Some(reason) => Value::String(token(reason)),
+                    None => Value::Null,
+                },
+            );
+            shaped
+        }
+        EventKind::ConversationContinued => only(
+            payload,
+            &[
+                "member",
+                "from_run",
+                "status",
+                "context_tokens",
+                "context_tokens_after",
+            ],
+        ),
+        EventKind::ConversationCompacted => only(
+            payload,
+            &[
+                "member",
+                "side",
+                "judge",
+                "status",
+                "context_tokens",
+                "context_tokens_after",
+            ],
+        ),
+        EventKind::JudgeVerdict => {
+            let mut shaped = only(payload, &["member", "bar_fingerprint", "verdict"]);
+            let findings: Vec<Value> = payload
+                .get("findings")
+                .and_then(Value::as_array)
+                .map(|findings| {
+                    findings
+                        .iter()
+                        .map(|finding| {
+                            let mut kept = Map::new();
+                            if let Some(written) = finding.as_object() {
+                                for (key, value) in written {
+                                    let classification =
+                                        matches!(key.as_str(), "source" | "judge" | "kind" | "decision");
+                                    kept.insert(
+                                        key.clone(),
+                                        if classification { value.clone() } else { empty() },
+                                    );
+                                }
+                            }
+                            Value::Object(kept)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            shaped.insert("findings".into(), Value::Array(findings));
+            shaped.insert("reason".into(), Value::Null);
+            shaped
+        }
+    };
+    if !matches!(kind, EventKind::GraphStarted | EventKind::GraphSettled) {
+        shaped.insert("domain".into(), Value::String(domain.to_string()));
+    }
+    (shaped, artifacts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().expect("a mapping")
+    }
+
+    /// Every kind's outward payload is held to the rule at once: a planted
+    /// string in every text field of every kind survives nowhere, and the
+    /// classification beside it does.
+    #[test]
+    fn no_kind_carries_prose_out_of_a_domain() {
+        const PLANTED: &str = "qzplanted words under /qzroot/live";
+        for kind in EventKind::ALL {
+            let payload = map(serde_json::json!({
+                "instruction": PLANTED, "text": PLANTED, "detail": PLANTED, "output": PLANTED,
+                "name": PLANTED, "reason": PLANTED, "stderr_tail": PLANTED,
+                "report_path": PLANTED, "config": PLANTED, "worktree": PLANTED,
+                "history_dir": PLANTED, "history_project": PLANTED, "history_session": PLANTED,
+                "session_id": PLANTED, "session": PLANTED, "tool_call_id": PLANTED,
+                "transcript": {"history_dir": PLANTED},
+                "completion_reason": PLANTED,
+                "verdict": [{"criterion": PLANTED, "kind": "boolean",
+                             "verdict": {"value": true, "reason": PLANTED}}],
+                "candidates": [{"identity": "claude-code:cleared", "failure_kind": "auth",
+                                "detail": PLANTED}],
+                "findings": [{"source": "judge", "judge": "reviewer", "reason": PLANTED,
+                              "text": PLANTED}],
+                "kind": "tool_call", "index": 3, "turn": 2, "role": "assistant",
+                "rule": "provider-failure", "cause": "auth", "exit_code": 7,
+                "outcome": "failed", "bytes": 12, "label": "queue",
+            }));
+            let (shaped, _) = outward("acme", kind, &payload, Vec::new());
+            let rendered = Value::Object(shaped.clone()).to_string();
+            if matches!(kind, EventKind::GraphStarted | EventKind::GraphSettled) {
+                // The graph's own two events are no member's, and carry nothing
+                // a member said.
+                assert!(shaped.get("domain").is_none(), "{kind:?}");
+                continue;
+            }
+            assert!(!rendered.contains("qzplanted"), "{kind:?} kept prose: {rendered}");
+            assert!(!rendered.contains("qzroot"), "{kind:?} kept a path: {rendered}");
+            assert_eq!(shaped["domain"], "acme", "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_activity_keeps_its_kind_category_and_count_and_no_content() {
+        let payload = map(serde_json::json!({
+            "kind": "tool_call", "name": "Bash", "detail": "just check", "output": "ok",
+            "tool_call_id": "t1", "index": 4, "category": "shell", "chars": 21,
+        }));
+        let (shaped, _) = outward("acme", EventKind::TurnActivity, &payload, Vec::new());
+        assert_eq!(
+            Value::Object(shaped),
+            serde_json::json!({
+                "kind": "tool_call", "index": 4, "category": "shell", "chars": 21,
+                "name": "", "detail": "", "output": "", "domain": "acme",
+            })
+        );
+        // An event nobody counted is counted here, over the text it carried.
+        let uncounted = map(serde_json::json!({"kind": "message", "output": "héllo", "index": 0}));
+        let (shaped, _) = outward("acme", EventKind::TurnActivity, &uncounted, Vec::new());
+        assert_eq!(shaped["chars"], 5);
+    }
+
+    #[test]
+    fn a_death_keeps_its_classification_and_each_candidates_identity_and_kind() {
+        let payload = map(serde_json::json!({
+            "rule": "provider-failure", "cause": "fallback_chain_exhausted",
+            "detail": "claude-code [auth]", "exit_code": 1, "stderr_tail": "words",
+            "candidates": [{"identity": "claude-code:cleared", "failure_kind": "auth",
+                            "detail": "not logged in"}],
+        }));
+        let (shaped, _) = outward("acme", EventKind::MemberDied, &payload, Vec::new());
+        assert_eq!(
+            Value::Object(shaped),
+            serde_json::json!({
+                "rule": "provider-failure", "cause": "fallback_chain_exhausted",
+                "exit_code": 1, "detail": "",
+                "candidates": [{"identity": "claude-code:cleared", "failure_kind": "auth",
+                                "detail": ""}],
+                "domain": "acme",
+            })
+        );
+    }
+
+    #[test]
+    fn a_settle_keeps_its_outcome_and_names_the_stored_report() {
+        let payload = map(serde_json::json!({
+            "completed": true, "completion_reason": "completed",
+            "verdict": [{"criterion": "", "kind": "boolean",
+                         "verdict": {"value": true, "reason": ""}}],
+            "report_path": "/state/report.json", "sealed_report": "acme:onejudge/r1",
+        }));
+        let (shaped, _) = outward("acme", EventKind::MemberSettled, &payload, Vec::new());
+        assert!(shaped.get("report_path").is_none());
+        assert_eq!(shaped["sealed_report"], "acme:onejudge/r1");
+        assert_eq!(shaped["completion_reason"], "completed");
+        assert_eq!(shaped["verdict"][0]["verdict"]["value"], true);
+    }
+
+    #[test]
+    fn a_reason_leaves_only_as_a_token() {
+        assert_eq!(token("rate_limit"), "rate_limit");
+        assert_eq!(token("turn-limit"), "turn-limit");
+        assert_eq!(token("the model said no"), "unclassified");
+        assert_eq!(token(""), "unclassified");
+    }
+
+    #[test]
+    fn ids_are_distinct_and_one_safe_component() {
+        let (a, b) = (unique_id("live"), unique_id("live"));
+        assert_ne!(a, b);
+        assert!(a
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+    }
+}

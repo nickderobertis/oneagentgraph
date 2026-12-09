@@ -854,12 +854,33 @@ fn seconds(
 /// [`crate::invoke::PROCESS_WIDE_HARNESS_ENV`] removed first.
 #[must_use]
 pub fn run(invocation: &Invocation, emitter: &Emitter, bounds: Bounds, scratch: &Path) -> Outcome {
+    // A sealed member whose live area this process opened runs in a process of
+    // its own, started inside that area — see `crate::host`. One this process
+    // inherited its area for runs here, as every unsealed member does, and what
+    // became of it leaves as its classification.
+    if let Some((seal, spec)) = crate::sealed::hosted(scratch) {
+        return seal.outcome(crate::host::run(&seal, &spec, emitter));
+    }
+    // A sealed member's interrupts are answered by the process that runs it,
+    // for as long as it runs: the turn is addressed inside the domain.
+    let desk = crate::sealed::desk(scratch);
+    let outcome = run_here(invocation, emitter, bounds, scratch);
+    drop(desk);
+    match crate::sealed::of(scratch) {
+        Some(seal) => seal.outcome(outcome),
+        None => outcome,
+    }
+}
+
+/// [`run`], in this process.
+fn run_here(invocation: &Invocation, emitter: &Emitter, bounds: Bounds, scratch: &Path) -> Outcome {
     // One place says a member started, whichever runner it has and whether that
     // start is a turn beginning now or a deferred one announced ahead of time —
     // see `crate::run`, which publishes the deferred case from the same type.
     emitter.emit(
         EventKind::MemberStarted,
         started_payload(&MemberStarted {
+            domain: None,
             runner: runner(&invocation.launch),
             start_after: None,
             truncated: false,
@@ -907,6 +928,7 @@ pub(crate) fn started_payload(started: &MemberStarted) -> Map<String, Value> {
 pub(crate) fn unstartable(reason: &str) -> MemberDied {
     let (detail, truncated) = bound_text(reason);
     MemberDied {
+        domain: None,
         rule: Rule::Unstartable.as_str().into(),
         cause: Cause::Spawn,
         detail,
@@ -966,6 +988,9 @@ pub(crate) fn activity(
     // the last of a tool's output, not its startup chatter.
     let bounded = output.map(bound_text);
     TurnActivity {
+        domain: None,
+        chars: None,
+        category: None,
         transcript: None,
         kind: kind.to_string(),
         name: name.map(str::to_string),
@@ -1094,6 +1119,12 @@ pub(crate) fn settle_report_judged(
             "bar_fingerprint".into(),
             Value::String(bar.as_str().to_string()),
         );
+    }
+    // A sealed member's report is its outward shape, and names the full one in
+    // its domain's store; an unsealed report carries no such reference, and its
+    // settle is exactly what it always was.
+    if let Some(kept) = document.get("sealed_report").filter(|kept| kept.is_string()) {
+        fields.insert("sealed_report".into(), kept.clone());
     }
     emitter.emit_with(
         EventKind::MemberSettled,
@@ -1500,6 +1531,7 @@ mod tests {
         // working directory of its own, and claiming one would name a thing that
         // is not true — the directory it *works* in is `worktree`.
         let harness = MemberStarted {
+            domain: None,
             runner: runner(&Launch::Harness(Box::new(crate::invoke::HarnessLaunch {
                 config: std::path::PathBuf::from("/scratch/oneharness.toml"),
                 worktree: std::path::PathBuf::from("/work"),
@@ -1524,6 +1556,7 @@ mod tests {
         );
 
         let judge = started_payload(&MemberStarted {
+            domain: None,
             runner: runner(&Launch::Judge(Box::new(crate::invoke::JudgeLaunch {
                 config: std::path::PathBuf::from("/scratch/onejudge.yaml"),
                 task: "do the thing".into(),

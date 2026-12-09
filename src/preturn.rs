@@ -187,6 +187,7 @@ fn published(view: &View, captured: &Captured) -> PreTurnContext {
         Captured::Nothing { outcome, reason } => (*outcome, 0, false, Some(bound_text(reason).0)),
     };
     PreTurnContext {
+        domain: None,
         label: view.label.clone(),
         command: view.command(),
         outcome,
@@ -353,6 +354,14 @@ fn capture(view: &View, dir: &Path, group: &Group, scratch: &Path) -> Captured {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // A sealed member's view runs inside its domain's live area like every
+    // other process started for it, so anything it reads or runs through
+    // oneharness is sealed too; what it prints reaches the member's turn and
+    // the domain store, and nothing else.
+    let seal = crate::sealed::of(scratch);
+    if let Some(seal) = &seal {
+        command.envs(seal.child_env());
+    }
     let mut child = match group.spawn(&mut command) {
         Ok(child) => child,
         Err(err) => {
@@ -426,6 +435,17 @@ fn capture(view: &View, dir: &Path, group: &Group, scratch: &Path) -> Captured {
     };
     let (text, truncated) = out.join().unwrap_or_default();
     let (stderr, _) = err.join().unwrap_or_default();
+    if let Some(seal) = &seal {
+        seal.keep(
+            "pre-turn",
+            &serde_json::json!({
+                "label": view.label,
+                "exit_code": status.code(),
+                "stdout": text,
+                "stderr": stderr,
+            }),
+        );
+    }
     if !status.success() {
         return Captured::nothing(
             PreTurnOutcome::Failed,

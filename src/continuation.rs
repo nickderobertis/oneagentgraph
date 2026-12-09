@@ -138,6 +138,7 @@ impl Outcome {
             } => (COMPACTED, None, *context_tokens_after),
         };
         ConversationContinued {
+            domain: None,
             member: continuation.member.to_string(),
             from_run: continuation.from_run.clone(),
             status: status.to_string(),
@@ -257,6 +258,15 @@ impl Decider<'_> {
             crate::control::Turn::Unavailable { reason } => {
                 return Err(format!(
                     "run {run} recorded that {name}'s turn control was unavailable: {reason}"
+                ));
+            }
+            // A sealed conversation's address was never written down outside
+            // its domain, and its live area closed with the run that held it:
+            // there is nothing here to continue, so the member starts fresh.
+            crate::control::Turn::Sealed { domain } => {
+                return Err(format!(
+                    "run {run} ran {name} sealed in domain {domain}, and a sealed conversation's \
+                     address is not kept outside its domain"
                 ));
             }
         };

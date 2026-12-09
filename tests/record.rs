@@ -139,6 +139,7 @@ fn golden_graph() -> GraphConfig {
             (
                 "reporter".to_string(),
                 Member::Oneharness(OneharnessMember {
+                    domain: None,
                     oneharness_config: ConfigRef("./oneharness.toml".into()),
                     persona: Some(ConfigRef("./reporter.yaml".into())),
                     task: None,
@@ -160,6 +161,7 @@ fn golden_graph() -> GraphConfig {
             (
                 "worker".to_string(),
                 Member::Onejudge(OnejudgeMember {
+                    domain: None,
                     base_config: ConfigRef("./onejudge.base.yaml".into()),
                     persona: Some(ConfigRef("engineer".into())),
                     task: None,
@@ -863,6 +865,7 @@ fn an_empty_optional_field_is_omitted_and_a_filled_one_round_trips() {
 fn golden_deaths() -> Vec<MemberDied> {
     vec![
         MemberDied {
+            domain: None,
             rule: "provider-failure".into(),
             cause: Cause::Exited,
             detail: "harness failed (quota)".into(),
@@ -873,6 +876,7 @@ fn golden_deaths() -> Vec<MemberDied> {
             candidates: Vec::new(),
         },
         MemberDied {
+            domain: None,
             rule: "provider-failure".into(),
             cause: Cause::Quota,
             detail: "provider error (respond): the subscription is exhausted".into(),
@@ -883,6 +887,7 @@ fn golden_deaths() -> Vec<MemberDied> {
             candidates: Vec::new(),
         },
         MemberDied {
+            domain: None,
             rule: "provider-failure".into(),
             cause: Cause::FallbackChainExhausted,
             detail: "claude-code [auth], codex [not-installed]".into(),
@@ -950,6 +955,7 @@ fn the_member_died_goldens_are_exactly_what_this_build_writes() {
 fn golden_starts() -> Vec<MemberStarted> {
     vec![
         MemberStarted {
+            domain: None,
             runner: Runner::Library {
                 engine: "onejudge".into(),
                 config: "/state/node-scope-1786171301679-1447994/members/worker/onejudge.yaml"
@@ -960,6 +966,7 @@ fn golden_starts() -> Vec<MemberStarted> {
             truncated: false,
         },
         MemberStarted {
+            domain: None,
             runner: Runner::Process {
                 program: "oneharness".into(),
                 args: vec![
@@ -980,6 +987,7 @@ fn golden_starts() -> Vec<MemberStarted> {
             truncated: false,
         },
         MemberStarted {
+            domain: None,
             runner: Runner::Process {
                 program: "oneharness".into(),
                 args: vec![
@@ -1046,6 +1054,7 @@ fn golden_clock_and_note_payloads() -> BTreeMap<&'static str, Vec<serde_json::Va
     };
     let admitted = |scheduled_note: Option<String>| {
         serde_json::to_value(NoteAdmitted {
+            domain: None,
             member: "monitor".into(),
             addressee: Addressee::Supervisor,
             offer: offer.into(),
@@ -1055,6 +1064,7 @@ fn golden_clock_and_note_payloads() -> BTreeMap<&'static str, Vec<serde_json::Va
     };
     let withdrawn = |reason: WithdrawnReason, scheduled_note: Option<String>| {
         serde_json::to_value(NoteWithdrawn {
+            domain: None,
             member: "monitor".into(),
             offer: offer.into(),
             reason,
@@ -1064,6 +1074,7 @@ fn golden_clock_and_note_payloads() -> BTreeMap<&'static str, Vec<serde_json::Va
     };
     let fired = |scheduled_note: Option<String>, undelivered: Option<UndeliveredReason>| {
         serde_json::to_value(CronFired {
+            domain: None,
             scheduled_note,
             undelivered,
         })
@@ -1071,6 +1082,7 @@ fn golden_clock_and_note_payloads() -> BTreeMap<&'static str, Vec<serde_json::Va
     };
     let reset = |scheduled_note: Option<String>, cause: Option<ResetCause>| {
         serde_json::to_value(CronReset {
+            domain: None,
             scheduled_note,
             cause,
         })

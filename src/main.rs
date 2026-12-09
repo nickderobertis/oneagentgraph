@@ -91,6 +91,7 @@ fn dispatch(command: Command, env: &BTreeMap<String, String>) -> Result<i32, Err
         Command::Sweep(args) => sweep_scratch(&args, env),
         Command::Persona(args) => persona(&args),
         Command::Render(args) => render(&args),
+        Command::MemberHost(args) => oneagentgraph::host::serve(&args.spec, env),
     }
 }
 
@@ -474,6 +475,9 @@ fn preflight(
         run::apply_overrides(parsed, overrides)
     })?;
     config::validate(&graph)?;
+    // Which domain each member is sealed in, read against the graph document's
+    // own directory — and the refusal of a member that cannot be held to one.
+    let domains = oneagentgraph::sealed::validate(&graph, document.base_dir.as_deref())?;
     run::ready_order(&graph)?;
 
     // The generated configs go to a directory that is thrown away: what is being
@@ -488,6 +492,7 @@ fn preflight(
     for (name, member) in &graph.members {
         let member_scratch = scratch.path().join(name);
         let context = oneagentgraph::invoke::Context {
+            domain: domains.get(name).and_then(Option::as_deref),
             dir: Path::new("."),
             scratch: &member_scratch,
             graph_dir: document.base_dir.as_deref(),
@@ -578,6 +583,10 @@ fn interrupt(args: &InterruptArgs, env: &BTreeMap<String, String>) -> Result<i32
         &oneharness_bin(env),
     )?;
 
+    // A sealed member's interrupt is published as its classification: the words
+    // an unsealed one carries can quote the interrupt process's own output.
+    let sealed = oneagentgraph::control::sealed_domain(&state_dir(env), &run_id, &member)
+        .map(|domain| (domain, delivery.outcome()));
     let (code, reason) = match delivery {
         Delivery::Delivered => (EXIT_SUCCESS, None),
         Delivery::NoTurn(reason) => (EXIT_NO_CONTROLLABLE_TURN, Some(reason)),
@@ -586,10 +595,28 @@ fn interrupt(args: &InterruptArgs, env: &BTreeMap<String, String>) -> Result<i32
         // wrong, and nothing was ever delivered — so it refuses like every other
         // bad argument, before any event claims a lever was pulled.
         Delivery::Invalid(reason) => {
-            return Err(Error::InvalidConfig(format!("--input: {reason}")))
+            // Published for a sealed member, whose run did take the request
+            // before the redirection was refused: the outcome is the whole of
+            // what an observer of the run is told.
+            if sealed.is_some() {
+                publish(
+                    &run_id,
+                    member.as_str(),
+                    bytes,
+                    Some(reason.clone()),
+                    sealed.as_ref(),
+                );
+            }
+            return Err(Error::InvalidConfig(format!("--input: {reason}")));
         }
     };
-    publish(&run_id, member.as_str(), bytes, reason.clone());
+    publish(
+        &run_id,
+        member.as_str(),
+        bytes,
+        reason.clone(),
+        sealed.as_ref(),
+    );
     // Exit 3 is a fact rather than an error, so it says so on stdout with the
     // event; only a delivery that was attempted and failed is a diagnostic.
     if code == EXIT_MEMBER_FAILED {
@@ -638,7 +665,13 @@ fn redirection(args: &InterruptArgs) -> Result<Option<String>, Error> {
 /// unique id per producing process" and this *is* one — the run holds its events
 /// file open and writes at its own offset, so a second writer appending there
 /// would overwrite the line the run wrote next.
-fn publish(run_id: &run::RunId, member: &str, input_bytes: u64, reason: Option<String>) {
+fn publish(
+    run_id: &run::RunId,
+    member: &str,
+    input_bytes: u64,
+    reason: Option<String>,
+    sealed: Option<&(String, oneagentgraph::event::InterruptOutcome)>,
+) {
     let emitter = Emitter::new(
         format!("{run_id}-interrupt-{}", std::process::id()),
         Box::new(std::io::stdout()),
@@ -648,7 +681,13 @@ fn publish(run_id: &run::RunId, member: &str, input_bytes: u64, reason: Option<S
         member: Some(member.to_string()),
         ..Labels::default()
     });
+    let emitter = match sealed {
+        Some((domain, _)) => emitter.sealed_in(domain),
+        None => emitter,
+    };
     let payload = TurnInterrupted {
+        outcome: sealed.map(|(_, outcome)| *outcome),
+        domain: None,
         member: member.to_string(),
         delivered: reason.is_none(),
         input_bytes,

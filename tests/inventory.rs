@@ -463,6 +463,7 @@ fn the_wire_names_the_inventory_restates_are_the_types_this_crate_serializes() {
         worktree: "/tmp/work".to_owned(),
     };
     let died = MemberDied {
+        domain: None,
         rule: "member-died".to_owned(),
         cause: Cause::Exited,
         detail: String::new(),

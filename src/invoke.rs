@@ -262,6 +262,14 @@ pub struct Context<'a> {
     /// know it: a background one ends at the run's quiescence rather than
     /// opening another turn.
     pub background: bool,
+    /// The confidentiality domain this member is sealed in —
+    /// [`crate::config::member_domain`]'s answer, taken here rather than
+    /// re-derived. `Some` writes `domain = "<name>"` into every harness side's
+    /// resolved config, composes each side to run through the linked engine
+    /// rather than a spawned `oneharness`, and anchors a command judge's
+    /// program to the graph document's directory; `None` composes exactly what
+    /// this module always has.
+    pub domain: Option<&'a str>,
 }
 
 /// Build one member's invocation, resolving everything it names.
@@ -287,7 +295,10 @@ pub fn build(
             let (config, persona_label) = harness_side(
                 &member.oneharness_config,
                 member.persona.as_ref(),
-                Side::default(),
+                Side {
+                    domain: context.domain,
+                    ..Side::default()
+                },
                 context,
                 resolver,
             )?;
@@ -338,6 +349,7 @@ fn onejudge(
         model: member.agent.model.as_deref(),
         mode: Some(member.mode.as_str()),
         scratch: Some(context.scratch),
+        domain: context.domain,
     };
     let (agent_config, _) = harness_side(
         &member.agent.oneharness_config,
@@ -356,6 +368,9 @@ fn onejudge(
         context,
         resolver,
     )?;
+    if let Some(domain) = context.domain {
+        refuse_unsealable(&provider, domain)?;
+    }
     let map = effective.as_object_mut().expect("merge returns a mapping");
     anchor_skill(map, base.base_dir.as_deref());
     map.insert("provider".into(), provider);
@@ -838,6 +853,7 @@ fn provider_block(
             "stream": agent.stream,
             "control": ASK_FOR_CONTROL,
         });
+        in_process_when_sealed(&mut block, context);
         pass_through(&mut block, settings);
         pass_through(&mut block, &harness.settings);
         return Ok(block);
@@ -874,11 +890,13 @@ fn provider_block(
                     )));
                 }
                 write(&path, &config)?;
-                serde_json::json!({
+                let mut block = serde_json::json!({
                     "kind": "oneharness",
                     "bin": context.oneharness_bin,
                     "judge_config": path.display().to_string(),
-                })
+                });
+                in_process_when_sealed(&mut block, context);
+                block
             }
             JudgeSide::Llmlint(llmlint) => {
                 let mut block = serde_json::json!({"kind": "llmlint"});
@@ -904,7 +922,10 @@ fn provider_block(
                 if let Some(why) = crate::config::command_judge_refusal(&command.command) {
                     return Err(Error::InvalidConfig(format!("judge entry {entry}: {why}")));
                 }
-                serde_json::json!({"kind": "command", "command": command.command})
+                serde_json::json!({
+                    "kind": "command",
+                    "command": command_argv(&command.command, context),
+                })
             }
         };
         if let Some(label) = judge.label() {
@@ -913,19 +934,112 @@ fn provider_block(
         pass_through(&mut block, judge.settings());
         entries.push(block);
     }
+    let mut skill = serde_json::json!({
+        "kind": "oneharness",
+        "worker_config": context.scratch.join(AGENT_CONFIG_FILE),
+        "bin": context.oneharness_bin,
+        "stream": agent.stream,
+        "control": ASK_FOR_CONTROL,
+    });
+    in_process_when_sealed(&mut skill, context);
     let mut block = serde_json::json!({
         "kind": "split",
-        "skill": {
-            "kind": "oneharness",
-            "worker_config": context.scratch.join(AGENT_CONFIG_FILE),
-            "bin": context.oneharness_bin,
-            "stream": agent.stream,
-            "control": ASK_FOR_CONTROL,
-        },
+        "skill": skill,
         "judges": entries,
     });
     pass_through(&mut block, settings);
     Ok(block)
+}
+
+/// Drop the `oneharness` binary a harness side names when its member is sealed.
+///
+/// A `bin` runs the turn in a *spawned* `oneharness`, which prints its outward
+/// shape alone; onejudge runs a sealed turn through the linked engine, in
+/// process — the only seam on which oneharness hands a caller inside the domain
+/// the turn's content — and refuses a sealed side that names one.
+fn in_process_when_sealed(block: &mut Value, context: &Context<'_>) {
+    if context.domain.is_some() {
+        if let Some(map) = block.as_object_mut() {
+            map.remove("bin");
+        }
+    }
+}
+
+/// A command judge's argv as onejudge is handed it.
+///
+/// As written for an unsealed member, which is what every graph already
+/// composes. A sealed member's judge runs inside its conversation's live area
+/// rather than wherever this process happens to be, so a program the graph
+/// spelled as a **relative path** — one with a directory in it, `./checks/scan`
+/// — is anchored to the graph document's directory, the way every other path a
+/// graph names is. A bare name is left for `PATH`, and an absolute path is used
+/// as written.
+fn command_argv(command: &[String], context: &Context<'_>) -> Vec<String> {
+    let mut argv = command.to_vec();
+    if context.domain.is_none() {
+        return argv;
+    }
+    if let Some(program) = argv.first_mut() {
+        let written = Path::new(program.as_str());
+        let names_a_directory = written.components().count() > 1;
+        if names_a_directory && !crate::anchor::names_its_own_root(written) {
+            let anchored = anchored_path(context.graph_dir, written);
+            *program = std::path::absolute(&anchored)
+                .unwrap_or(anchored)
+                .display()
+                .to_string();
+        }
+    }
+    argv
+}
+
+/// Refuse a composed `provider` block a sealed conversation cannot hold: a
+/// `kind: command` **worker**, which hands the whole conversation to a
+/// subprocess that chooses its own harness and model, and a `kind: llmlint`
+/// judge, which selects its own harness. Neither can be held to a domain.
+///
+/// onejudge's own rule, read off the block this module composed — the worker is
+/// the block itself, or a split's `skill` — so a side that cannot be sealed is
+/// refused here, before anything is launched, whichever way composition came to
+/// hold one. The graph schema spells no command worker today: this is what
+/// keeps that true of a sealed member if it ever does.
+///
+/// # Errors
+///
+/// [`Error::InvalidConfig`] naming the kind and the side.
+pub(crate) fn refuse_unsealable(provider: &Value, domain: &str) -> Result<(), Error> {
+    fn kind(block: &Value) -> &str {
+        block.get("kind").and_then(Value::as_str).unwrap_or("")
+    }
+    let worker = if kind(provider) == "split" {
+        provider.get("skill").unwrap_or(&Value::Null)
+    } else {
+        provider
+    };
+    if kind(worker) == "command" {
+        return Err(Error::InvalidConfig(format!(
+            "a member sealed in domain {domain:?} refuses command side worker: it chooses its \
+             own harness and model, so it cannot be sealed"
+        )));
+    }
+    let judges = provider
+        .get("judges")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for (index, judge) in judges.iter().enumerate() {
+        if kind(judge) == "llmlint" {
+            let label = judge
+                .get("label")
+                .and_then(Value::as_str)
+                .map_or_else(|| format!("entry {}", index + 1), str::to_string);
+            return Err(Error::InvalidConfig(format!(
+                "a member sealed in domain {domain:?} refuses llmlint side {label}: it selects \
+                 its own harness, so it cannot be sealed"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Merge `settings` into `block` key by key, each value as written.
@@ -960,6 +1074,7 @@ fn judge_config(
             model: harness.model.as_deref(),
             mode: None,
             scratch: Some(context.scratch),
+            domain: context.domain,
         },
         context,
         resolver,
@@ -971,7 +1086,7 @@ fn judge_config(
 /// judge is reported under on every other surface — the label onejudge defaults
 /// an unlabelled judge to, `<kind>` for the first judge of that kind and
 /// `<kind>-<n>` for repeats, counting judges of that kind in list order.
-fn judge_file_label(judges: &[JudgeSide], index: usize) -> String {
+pub(crate) fn judge_file_label(judges: &[JudgeSide], index: usize) -> String {
     let judge = &judges[index];
     if let Some(label) = judge.label() {
         return label.to_string();
@@ -1049,6 +1164,10 @@ struct Side<'a> {
     /// The member's scratch directory, stamped as the ownership evidence every
     /// harness process this side starts carries.
     scratch: Option<&'a Path>,
+    /// The confidentiality domain the member is sealed in, written as the
+    /// config's top-level `domain` so oneharness swaps this side's chain for
+    /// its cleared twins.
+    domain: Option<&'a str>,
 }
 
 /// Resolve one side's oneharness config, stamping this member's own values into
@@ -1098,7 +1217,11 @@ fn stamp_side(
         Some(model) => stamp_model(config, origin, model)?,
         None => config.to_string(),
     };
-    if side.mode.is_none() && side.scratch.is_none() && base_dir.is_none() {
+    if side.mode.is_none()
+        && side.scratch.is_none()
+        && side.domain.is_none()
+        && base_dir.is_none()
+    {
         return Ok(stamped);
     }
     let mut document: DocumentMut = stamped
@@ -1109,6 +1232,9 @@ fn stamp_side(
     }
     if let Some(mode) = side.mode {
         document["mode"] = toml_edit::value(mode);
+    }
+    if let Some(domain) = side.domain {
+        document["domain"] = toml_edit::value(domain);
     }
     if let Some(scratch) = side.scratch {
         // oneharness's `[env]` is the environment it gives every harness process
@@ -1613,6 +1739,7 @@ mod tests {
     /// A [`Context`] over `dir`, under the schema this build writes.
     fn context<'a>(dir: &'a Path, scratch: &'a Path) -> Context<'a> {
         Context {
+            domain: None,
             dir,
             scratch,
             graph_dir: Some(dir),
@@ -2133,6 +2260,7 @@ mod tests {
     /// template's braces and newlines need no YAML quoting to survive.
     fn single_sided(task: &str) -> Member {
         Member::Oneharness(crate::config::OneharnessMember {
+            domain: None,
             oneharness_config: ConfigRef("./oneharness.toml".to_string()),
             persona: None,
             task: Some(task.to_string()),

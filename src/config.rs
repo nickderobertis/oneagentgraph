@@ -132,6 +132,16 @@ impl Member {
         }
     }
 
+    /// The confidentiality domain this member's own `domain` field names, when
+    /// it names one. Whether the member is *sealed* is [`member_domain`]'s.
+    #[must_use]
+    pub fn domain(&self) -> Option<&str> {
+        match self {
+            Member::Onejudge(member) => member.domain.as_deref(),
+            Member::Oneharness(member) => member.domain.as_deref(),
+        }
+    }
+
     /// What this member's document says about holding the run open, if it says
     /// anything. What an omission means is [`GraphConfig::is_background`]'s.
     #[must_use]
@@ -304,6 +314,18 @@ pub struct OnejudgeMember {
     /// [`FIRST_REQUIRED_SKILLS_VERSION`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_skills: Vec<String>,
+    /// The confidentiality domain this whole member is sealed in.
+    ///
+    /// A domain is a name and oneharness's policy for it; this crate decides
+    /// nothing about what one protects. Naming one here seals every harness
+    /// side this member has: [`crate::invoke`] writes `domain = "<name>"` into
+    /// each side's resolved oneharness config, so oneharness swaps that side's
+    /// own chain for its cleared twins and the member needs no profile file of
+    /// its own. Absent, the member is sealed exactly when its oneharness
+    /// configs say so — see [`member_domain`], the one reading of both.
+    /// Requires graph schema version [`FIRST_DOMAIN_VERSION`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// Whether this member holds the run open. Absent is decided by the schedule.
     ///
     /// Read through [`GraphConfig::is_background`], because what its absence
@@ -350,6 +372,10 @@ pub struct OneharnessMember {
     /// Present on a cron member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<Schedule>,
+    /// The confidentiality domain this member is sealed in — the same field, on
+    /// the same terms, as [`OnejudgeMember::domain`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// Whether this member holds the run open. Absent is decided by the schedule.
     ///
     /// The same field, on the same terms, as [`OnejudgeMember::background`]:
@@ -860,7 +886,7 @@ pub const MAX_PRE_TURN_COMMANDS: usize = 4;
 pub const FIRST_SCHEMA_VERSION: u32 = 1;
 
 /// The latest graph schema version this crate reads and writes in examples.
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// onejudge settings a graph passes through untouched: top-level keys, each
 /// with any value, merged verbatim into what this crate composes.
@@ -1062,6 +1088,58 @@ pub const FIRST_IDLE_COMPACT_VERSION: u32 = 12;
 ///
 /// A gate on the *field*, the way [`FIRST_IDLE_COMPACT_VERSION`] is one.
 pub const FIRST_REQUIRED_SKILLS_VERSION: u32 = 13;
+
+/// The first graph schema version in which a member of either kind may carry
+/// [`domain`](OnejudgeMember::domain).
+///
+/// A gate on the *field*, for the reason every one above is: a document
+/// declaring an older schema and naming it would otherwise be run unsealed by a
+/// build that read past the key, which is the one direction this field must
+/// never fail in.
+pub const FIRST_DOMAIN_VERSION: u32 = 14;
+
+/// Whether `name` is one a confidentiality domain may have: oneharness's own
+/// `[a-z0-9-]+`, which is also one safe path component — a sealed reference is
+/// `<domain>:<kind>/<id>`, and a live area is opened under the domain's root.
+#[must_use]
+pub fn is_domain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The confidentiality domain member `member` of `graph` is sealed in, or
+/// `None` for an unsealed one.
+///
+/// **The one answer to "is this member sealed", for this crate and for a host
+/// that embeds it.** A member's own [`domain`](OnejudgeMember::domain) field
+/// when it names one; else the domain its oneharness configs resolve to, each
+/// read through oneharness's own config loading — the file a side names, its
+/// `extends` chain beneath it, and `ONEHARNESS_DOMAIN` in the environment this
+/// is called in applied as oneharness applies it. A graph handed here has had
+/// its `--set` overrides applied already, so a member sealed by an override
+/// alone answers sealed.
+///
+/// A relative config ref is read against the directory this process runs in,
+/// which is where a graph with no document directory reads every ref from; a
+/// caller holding the graph document's own directory gets the same answer for
+/// it through `oneagentgraph validate` and `oneagentgraph run`, which hand that
+/// directory to this same resolution.
+///
+/// # Errors
+///
+/// [`crate::error::Error::InvalidConfig`] when `graph` has no member called
+/// `member`, a side's config cannot be read, or the member is one
+/// [`validate`]'s sealing rules refuse: sides that resolve to different
+/// domains, a side's own config naming a domain other than the field's, or a
+/// sealed member holding a side that cannot be sealed.
+pub fn member_domain(
+    graph: &GraphConfig,
+    member: &str,
+) -> Result<Option<String>, crate::error::Error> {
+    crate::sealed::member_domain(graph, member, None)
+}
 
 /// Whether `name` is one a member may have.
 ///
@@ -1271,6 +1349,23 @@ pub fn validate(graph: &GraphConfig) -> Result<(), crate::error::Error> {
         }
     }
     for (name, member) in &graph.members {
+        // Gated the way every field above is, and for the one reason that
+        // matters most here: an older document naming `domain` must never be
+        // run unsealed by a reading that skipped the key.
+        if let Some(domain) = member.domain() {
+            if graph.version < FIRST_DOMAIN_VERSION {
+                return Err(Error::InvalidConfig(format!(
+                    "member {name:?} uses `domain`, which requires graph schema version \
+                     {FIRST_DOMAIN_VERSION}"
+                )));
+            }
+            if !is_domain_name(domain) {
+                return Err(Error::InvalidConfig(format!(
+                    "member {name:?}: `domain` {domain:?} is not a domain name — one is lowercase \
+                     letters, digits and hyphens"
+                )));
+            }
+        }
         if graph.version == 1
             && matches!(member, Member::Onejudge(member) if !member.deps.is_empty())
         {

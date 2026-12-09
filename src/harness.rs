@@ -580,6 +580,7 @@ impl TheTurn {
         emitter.emit(
             EventKind::TurnStarted,
             as_payload(&TurnStarted {
+                domain: None,
                 transcript: transcript.cloned(),
                 turn: THE_ONLY_TURN,
                 role: THE_ONLY_ROLE.as_str().to_string(),
@@ -602,6 +603,7 @@ impl TheTurn {
         emitter.emit(
             EventKind::TurnCompleted,
             as_payload(&TurnCompleted {
+                domain: None,
                 turn: THE_ONLY_TURN,
                 role: THE_ONLY_ROLE.as_str().to_string(),
                 usage: ran(report).map(usage).unwrap_or_default(),
@@ -685,20 +687,29 @@ fn ingest_referenced(
     emitter: &Emitter,
     transcript: Option<&crate::event::Transcript>,
 ) {
-    emitter.emit(
-        EventKind::TurnActivity,
-        as_payload(
-            &activity(
-                &event.kind,
-                event.name.as_deref(),
-                event.input.as_ref(),
-                event.output.as_deref(),
-                event.tool_call_id.as_deref(),
-                event.index,
-            )
-            .reference(transcript),
-        ),
-    );
+    let mut published = activity(
+        &event.kind,
+        event.name.as_deref(),
+        event.input.as_ref(),
+        event.output.as_deref(),
+        event.tool_call_id.as_deref(),
+        event.index,
+    )
+    .reference(transcript);
+    // oneharness hands a library caller the full event, because that caller is
+    // inside the domain. What a sealed member publishes of it is oneharness's
+    // own outward shape — its one definition of what shape keeps, read here and
+    // never restated: the category and the count it computes, with the content
+    // itself withheld where the envelope is stamped.
+    if emitter.domain().is_some() {
+        let shaped = oneharness_core::domain::shape::event(event);
+        published.category = shaped
+            .category
+            .and_then(|category| serde_json::to_value(category).ok())
+            .and_then(|category| category.as_str().map(str::to_string));
+        published.chars = shaped.chars;
+    }
+    emitter.emit(EventKind::TurnActivity, as_payload(&published));
 }
 
 /// An answered run is not automatically a settled member: a grouping failure or
@@ -727,7 +738,25 @@ fn finish(answer: Answer, emitter: &Emitter, scratch: &Path, turn: &TheTurn) -> 
     if let Some(reason) = ungrouped {
         return died(emitter, Rule::ProviderFailure, Cause::Spawn, &reason);
     }
-    let document = serde_json::to_value(&outcome.report).unwrap_or(Value::Null);
+    let document = match crate::sealed::of(scratch) {
+        // A sealed member's report leaves as oneharness's own outward shape of
+        // it, and the full one — every candidate's output and failure words
+        // included — is kept in the domain store, named by `sealed_report`.
+        Some(seal) => {
+            let full = serde_json::to_value(&outcome.report).unwrap_or(Value::Null);
+            let kept = seal.keep("report", &full);
+            let shaped = oneharness_core::domain::shape::report(&outcome.report);
+            let mut document = serde_json::to_value(&shaped).unwrap_or(Value::Null);
+            if let (Some(map), Some(kept)) = (document.as_object_mut(), kept) {
+                map.insert("sealed_report".into(), Value::String(kept.to_string()));
+            }
+            document
+        }
+        None => serde_json::to_value(&outcome.report).unwrap_or(Value::Null),
+    };
+    // What a sealed member's death says of its run's end: the exit status,
+    // which is a classification and the whole of what leaves.
+    let exit_status = emitter.domain().map(|_| outcome.exit_code);
     // A finish waited for this turn rather than stopping it, so the turn is over
     // either way and the member is reported as the cancel it was asked for —
     // never as the turn's own success or failure, which would let a caller that
@@ -759,6 +788,7 @@ fn finish(answer: Answer, emitter: &Emitter, scratch: &Path, turn: &TheTurn) -> 
                 Cause::FallbackChainExhausted,
                 &summary,
                 candidates,
+                exit_status,
             );
         }
         return died(
@@ -847,6 +877,7 @@ fn advance(emitter: &Emitter, fallback: Option<&FallbackReport>) {
     };
     for candidate in &fallback.fell_through {
         let advanced = FallbackAdvanced {
+            domain: None,
             identity: candidate.harness.clone(),
             reason: candidate.reason.as_str().to_string(),
             // A single-sided member has one chain, so there is no side and no
@@ -929,7 +960,7 @@ fn condemn(
 }
 
 fn died(emitter: &Emitter, rule: Rule, cause: Cause, detail: &str) -> Outcome {
-    died_with(emitter, rule, cause, detail, Vec::new())
+    died_with(emitter, rule, cause, detail, Vec::new(), None)
 }
 
 /// [`died`], carrying the candidates an exhausted chain attempted.
@@ -942,17 +973,20 @@ fn died_with(
     cause: Cause,
     detail: &str,
     candidates: Vec<AttemptedCandidate>,
+    exit_status: Option<i32>,
 ) -> Outcome {
     let (detail, truncated) = bound_text(detail.trim());
     let payload = MemberDied {
+        domain: None,
         rule: rule.as_str().to_string(),
         cause,
         detail,
         truncated,
         // A member this process ran in-library was never a process of its own, so
         // it has none of the three facts one leaves behind — `docs/contract.md`
-        // scopes all three to "a member that was one".
-        exit_code: None,
+        // scopes all three to "a member that was one". A sealed member's death
+        // carries the run's exit status instead of the words it withholds.
+        exit_code: exit_status,
         disposition: None,
         stderr_tail: None,
         candidates,
