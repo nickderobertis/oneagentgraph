@@ -20,10 +20,12 @@
 
 use std::path::{Path, PathBuf};
 
-use oneharness_core::io::confidentiality::Domain;
+use oneharness_core::io::confidentiality::{Domain, LiveArea};
 use serde_json::Value;
 
-use crate::support::{fake_harness, make_executable, oneharness_bin, until, Run, Workspace, BASE};
+use crate::support::{
+    fake_harness, make_executable, oneharness_bin, session_store, until, Run, Workspace, BASE,
+};
 
 /// What every planted string, and the domain root's own name, carries.
 const CANARY: &str = "qzcanary";
@@ -39,15 +41,31 @@ fn canary(what: &str) -> String {
     format!("{CANARY}-{what}")
 }
 
-/// One journey's workspace with a declared, initialized domain beside it.
+/// One journey's workspace with a declared, initialized domain beside it — and,
+/// for a journey run [`inside`](Sandbox::inside) its domain, the live area its
+/// opener holds.
 struct Sandbox {
     workspace: Workspace,
+    /// Where the domains' roots live: short, and outside the workspace.
+    ///
+    /// A sealed Claude Code turn binds its sandbox's proxy socket under its live
+    /// area, and oneharness refuses the turn before it starts when that socket's
+    /// path would pass the platform's unix-socket bound — on macOS a domain root
+    /// past 56 bytes. A root inside the workspace tempdir under `/var/folders/…/T/`
+    /// is well past it, so the roots sit in the same short `/tmp` directory a
+    /// journey's session store does — named by its canonical path, so on macOS,
+    /// where `/tmp` is a link to `/private/tmp`, a member's worktree under the
+    /// live area is spelled the way the area itself resolves.
+    roots: tempfile::TempDir,
+    live: Option<LiveArea>,
 }
 
 impl Sandbox {
     fn new() -> Self {
         let sandbox = Self {
             workspace: Workspace::new(),
+            roots: session_store(),
+            live: None,
         };
         std::fs::create_dir_all(sandbox.workspace.at("home/.config")).expect("a home");
         // The host's own declaration of its domains: the user-level oneharness
@@ -70,8 +88,51 @@ impl Sandbox {
         sandbox
     }
 
+    /// A sandbox whose graph runs **inside** its domain, the way the engine
+    /// dispatches a sealed member: this journey is the opener, holding a live
+    /// area it hands the graph's process through `LiveArea::child_env()`, with
+    /// the members' worktree placed in that area's `work_dir()`. oneharness runs
+    /// a sealed turn only from inside its live area, so this is the one place a
+    /// sealed member can do its work; an area oneagentgraph opens for itself
+    /// holds no worktree, and a member run in one is refused.
+    fn inside() -> Self {
+        let mut sandbox = Self::new();
+        sandbox.live = Some(sandbox.domain().open_live("opener").expect("a live area"));
+        sandbox
+    }
+
+    /// The members' worktree: inside the opener's area for a journey run
+    /// inside its domain, else the workspace's own.
+    fn dir(&self) -> String {
+        self.live
+            .as_ref()
+            .map_or_else(|| self.workspace.dir(), LiveArea::work_dir)
+            .display()
+            .to_string()
+    }
+
+    /// The environment the graph's own process runs in: [`env`](Sandbox::env),
+    /// with the opener's area handed down when the journey runs inside its
+    /// domain. Every other verb — `interrupt`, `cancel`, `trigger` — runs
+    /// outside the domain, as a host's operator does.
+    fn graph_env(&self) -> Vec<(&'static str, String)> {
+        let mut env = self.env();
+        if let Some(live) = &self.live {
+            env.extend(
+                live.child_env()
+                    .into_iter()
+                    .map(|(name, value)| (&*Box::leak(name.into_boxed_str()), value)),
+            );
+        }
+        env
+    }
+
     fn root_of(&self, domain: &str) -> PathBuf {
-        self.workspace.at(&format!("{CANARY}-root-{domain}"))
+        self.roots
+            .path()
+            .canonicalize()
+            .expect("the roots' directory resolves")
+            .join(format!("{CANARY}-root-{domain}"))
     }
 
     /// The sealed domain's root.
@@ -157,8 +218,14 @@ impl Sandbox {
         path
     }
 
+    /// Run the binary: a graph's `run` with [`graph_env`](Sandbox::graph_env),
+    /// any other verb with [`env`](Sandbox::env).
     fn run(&self, args: &[&str]) -> Run {
-        let env = self.env();
+        let env = if args.first() == Some(&"run") {
+            self.graph_env()
+        } else {
+            self.env()
+        };
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         self.workspace.run_with(args, &env)
     }
@@ -225,8 +292,19 @@ fn of(run: &Run, member: &str, kind: &str) -> Vec<Value> {
         .collect()
 }
 
+/// A graph run **outside** its domain, so that oneagentgraph opens a live area
+/// for each sealed member itself: neither kind can do its work there, because
+/// the member's worktree is the graph's and oneharness runs a sealed turn only
+/// from inside its live area. Each sealed member is refused as a classification
+/// — the single-sided one unstartable, the two-party one (run in a process of
+/// its own) dead of a provider failure — with the refusal's words kept in the
+/// domain's store, nothing of the domain printed or written under the run's
+/// state, and every area it opened gone. The unsealed member beside them runs
+/// and settles with its events carrying its content, byte for byte as before
+/// domains existed. Where a sealed member of each kind does settle is a graph
+/// run inside its domain: `a_graph_that_inherits_its_live_area_runs_every_member_sealed_in_it`.
 #[test]
-fn a_sealed_member_of_each_kind_settles_beside_an_unsealed_one() {
+fn a_sealed_member_without_an_inherited_area_is_refused_beside_an_unsealed_one_that_settles() {
     let sandbox = Sandbox::new();
     sandbox.profile("two.toml", None, "two", &[("cleared", &[])]);
     sandbox.profile("two.judge.toml", None, "twojudge", &[("cleared", &[])]);
@@ -239,7 +317,7 @@ fn a_sealed_member_of_each_kind_settles_beside_an_unsealed_one() {
             "  two:\n    kind: onejudge\n    domain: {domain}\n    base_config: ./base.yaml\n",
             "    agent:\n      oneharness_config: ./two.toml\n",
             "    judge:\n      oneharness_config: ./two.judge.toml\n",
-            "    mode: bypass\n",
+            "    mode: auto\n",
             "  solo:\n    kind: oneharness\n    domain: {domain}\n",
             "    oneharness_config: ./solo.toml\n",
             "  open:\n    kind: oneharness\n    oneharness_config: ./oneharness.toml\n",
@@ -247,19 +325,84 @@ fn a_sealed_member_of_each_kind_settles_beside_an_unsealed_one() {
         fake = fake_harness(),
         domain = DOMAIN,
     ));
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = sandbox.dir();
     let run = sandbox.run(&[
         "run",
         "./graph.yaml",
         "--task",
-        "do the thing fake:complete-now",
+        "plainmark words fake:complete-now",
         "--dir",
         &dir,
     ]);
-    if run.code != 0 {
-        eprintln!("--- store ---\n{}", sandbox.stored());
+    run.expect_code(1);
+
+    // Each sealed member is refused, and says so as a classification alone.
+    let unstartable = of(&run, "solo", "member-died");
+    assert_eq!(unstartable.len(), 1, "{:?}", run.kinds());
+    assert_eq!(
+        unstartable[0]["payload"],
+        serde_json::json!({
+            "rule": "unstartable", "cause": "spawn", "detail": "", "domain": DOMAIN,
+        })
+    );
+    let died = of(&run, "two", "member-died");
+    assert_eq!(died.len(), 1, "{:?}", run.kinds());
+    assert_eq!(
+        died[0]["payload"]["rule"], "provider-failure",
+        "{}",
+        died[0]
+    );
+    assert_eq!(died[0]["payload"]["detail"], "", "{}", died[0]);
+    assert_eq!(died[0]["payload"]["domain"], DOMAIN, "{}", died[0]);
+    let record = sandbox.workspace.record();
+    assert_eq!(record["members"]["two"], "died (provider-failure)");
+    assert!(
+        record["members"]["solo"]
+            .as_str()
+            .is_some_and(|said| said.starts_with("unstartable")),
+        "{record}"
+    );
+    // The conversation's note spool closed on the classification alone, not on
+    // onejudge's own words for the failure.
+    let run_id = record["run_id"].as_str().expect("the run recorded its id");
+    assert_eq!(
+        spool_closed_with(&sandbox, run_id, "two"),
+        serde_json::json!({"member_settled": {"outcome": "its conversation failed"}})
+    );
+    // What refused each is oneharness's and onejudge's own words, kept in the
+    // domain and printed nowhere.
+    let stored = sandbox.stored();
+    for refusal in [
+        "its working directory is outside its live area",
+        "its worktree is outside the live area",
+    ] {
+        assert!(stored.contains(refusal), "{refusal}: {stored}");
     }
-    run.expect_code(0);
+    for surface in [&run.stdout, &run.stderr, &sandbox.state_text()] {
+        assert!(!surface.contains("live area"), "{surface}");
+        assert!(!surface.contains(CANARY), "{surface}");
+    }
+    // Every area this run opened is gone with the member it was opened for.
+    let left: Vec<PathBuf> = std::fs::read_dir(sandbox.root().join("live"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|area| area.path())
+        .collect();
+    assert!(left.is_empty(), "a live area outlived its member: {left:?}");
+
+    // The unsealed member beside them settles, its events carrying its content.
+    assert_eq!(record["members"]["open"], "settled");
+    let opened = &of(&run, "open", "turn-started")[0]["payload"];
+    assert!(opened["instruction"]
+        .as_str()
+        .is_some_and(|said| said.contains("plainmark")));
+    assert!(opened.get("domain").is_none(), "{opened}");
+    assert_eq!(
+        of(&run, "open", "turn-activity")[0]["payload"]["name"],
+        "Bash"
+    );
+    assert!(of(&run, "open", "member-settled")[0]["payload"]["report_path"].is_string());
 }
 
 /// A command judge speaking onejudge's `docs/protocol.md`: it says something on
@@ -298,8 +441,8 @@ esac
 
 /// The canary sweep's graph: a sealed two-party member judged by a harness
 /// judge and a command judge, a sealed single-sided member with two pre-turn
-/// views, a sealed single-sided member whose whole chain refuses, and an
-/// unsealed member.
+/// views, and a sealed single-sided member whose whole chain refuses — every
+/// one of them sealed, as every member of a graph run inside its domain is.
 fn sweep_graph(sandbox: &Sandbox) {
     sandbox.profile("two.toml", None, "two", &[("cleared", &[])]);
     sandbox.profile("two.judge.toml", None, "twojudge", &[("cleared", &[])]);
@@ -350,7 +493,7 @@ fn sweep_graph(sandbox: &Sandbox) {
             "    judge:\n",
             "      - oneharness_config: ./two.judge.toml\n        label: reviewer\n",
             "      - command: [./judge.sh]\n        label: scan\n",
-            "    mode: bypass\n",
+            "    mode: auto\n",
             "  solo:\n    kind: oneharness\n    domain: {domain}\n",
             "    oneharness_config: ./solo.toml\n",
             "    task: {solo_task:?}\n",
@@ -360,8 +503,6 @@ fn sweep_graph(sandbox: &Sandbox) {
             "  dead:\n    kind: oneharness\n    domain: {domain}\n",
             "    oneharness_config: ./dead.toml\n",
             "    task: {dead_task:?}\n",
-            "  open:\n    kind: oneharness\n    oneharness_config: ./oneharness.toml\n",
-            "    task: \"plainmark words fake:complete-now\"\n",
         ),
         fake = fake_harness(),
         domain = DOMAIN,
@@ -434,19 +575,19 @@ fn is(event: &Value, member: &str, kind: &str) -> bool {
     event["kind"] == kind && event["labels"]["member"] == member
 }
 
-/// The canary sweep: a sealed member of each kind and an unsealed one run in
-/// one graph, with a distinct canary planted everywhere sealed content lives,
+/// The canary sweep: a sealed member of each kind run in one graph inside its
+/// domain, with a distinct canary planted everywhere sealed content lives,
 /// across a settle, a failing pre-turn view, a command judge that sends the
 /// worker round again, an exhausted chain, a delivered interrupt and a failed
 /// one — and no canary reaches anything outside the domain, while every one
 /// reads back from its store.
 #[test]
 fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::inside();
     sweep_graph(&sandbox);
     let marked = marked_oneharness(&sandbox);
-    let dir = sandbox.workspace.dir().display().to_string();
-    let mut env = sandbox.env();
+    let dir = sandbox.dir();
+    let mut env = sandbox.graph_env();
     env.push(("ONEAGENTGRAPH_ONEHARNESS_BIN", marked.display().to_string()));
     // A heartbeat is published a quarter of the way to its own deadline, so a
     // shorter deadline is what lets this journey see one soon after the failed
@@ -735,18 +876,6 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
     // The delivered one reached the sealed conversation: the turn it opened is
     // the one this journey then released.
     assert!(sandbox.workspace.at("two-redirected").exists());
-
-    // The unsealed member's events still carry its content.
-    let opened = &of(&run, "open", "turn-started")[0]["payload"];
-    assert!(opened["instruction"]
-        .as_str()
-        .is_some_and(|said| said.contains("plainmark")));
-    assert!(opened.get("domain").is_none(), "{opened}");
-    assert_eq!(
-        of(&run, "open", "turn-activity")[0]["payload"]["name"],
-        "Bash"
-    );
-    assert!(of(&run, "open", "member-settled")[0]["payload"]["report_path"].is_string());
 }
 
 /// A graph of one two-party member, `two`, with this `domain` line (or none)
@@ -760,7 +889,7 @@ fn two_party(version: u32, domain: Option<&str>, agent: &str, judges: &str) -> S
             "    base_config: ./base.yaml\n",
             "    agent:\n      oneharness_config: ./{agent}\n",
             "    judge:\n{judges}",
-            "    mode: bypass\n",
+            "    mode: auto\n",
         ),
         version = version,
         fake = fake_harness(),
@@ -1015,13 +1144,16 @@ fn sealed_scratch(sandbox: &Sandbox, member: &str, name: &str) -> Option<PathBuf
         .find(|path| path.exists())
 }
 
-/// A member sealed by `--set` alone has every side's resolved config written
-/// inside its domain's live area, carrying the domain; its command judge's
-/// program is anchored to the graph document's directory; nothing of it is under
-/// the run's state directory; and the area is gone once it settles.
+/// A member sealed by `--set` in a graph run inside its domain has every side's
+/// resolved config written inside the live area it inherited, carrying the
+/// domain; its command judge's program is anchored to the graph document's
+/// directory; nothing of it is under the run's state directory; and once it
+/// settles its scratch is gone while the area stays its opener's. (An area
+/// oneagentgraph opens for a member itself is removed with the member's
+/// refusal — `a_sealed_member_without_an_inherited_area_is_refused_beside_an_unsealed_one_that_settles`.)
 #[test]
-fn a_member_sealed_by_set_runs_in_a_live_area_that_is_gone_when_it_settles() {
-    let sandbox = Sandbox::new();
+fn a_member_sealed_by_set_runs_in_its_inherited_area_and_leaves_no_scratch_when_it_settles() {
+    let sandbox = Sandbox::inside();
     sandbox.profile("open.toml", None, "set", &[("cleared", &[])]);
     command_judge(&sandbox);
     let (entered, release) = (
@@ -1041,13 +1173,13 @@ fn a_member_sealed_by_set_runs_in_a_live_area_that_is_gone_when_it_settles() {
         "    judge:\n",
         "      - oneharness_config: ./open.toml\n        label: reviewer\n",
         "      - command: [./judge.sh]\n        label: scan\n",
-        "    mode: bypass\n",
+        "    mode: auto\n",
         "  solo:\n    kind: oneharness\n    oneharness_config: ./open.toml\n",
     ));
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = sandbox.dir();
     let seal_two = format!("members.two.domain={DOMAIN}");
     let seal_solo = format!("members.solo.domain={DOMAIN}");
-    let env = sandbox.env();
+    let env = sandbox.graph_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let child = sandbox.workspace.spawn_with(
         &[
@@ -1113,19 +1245,47 @@ fn a_member_sealed_by_set_runs_in_a_live_area_that_is_gone_when_it_settles() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let left: Vec<PathBuf> = std::fs::read_dir(sandbox.root().join("live"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|area| area.path())
-        .collect();
-    assert!(left.is_empty(), "a live area outlived its member: {left:?}");
+    let live = sandbox.live.as_ref().expect("the opener's area");
+    assert!(
+        live.path().is_dir(),
+        "the run closed an area it did not open"
+    );
+    for member in ["two", "solo"] {
+        assert!(
+            !live.path().join("agentgraph").join(member).exists(),
+            "{member}'s scratch outlived it"
+        );
+    }
 }
 
 /// One YAML document read as JSON, through the reader this crate reads its own
 /// graphs with.
 fn serde_yaml_ng_or_json(text: &str) -> Value {
     oneagentgraph::yaml::from_str(text).expect("the effective config is YAML")
+}
+
+/// A graph run inside its domain names its directory on `graph-started` only
+/// when that directory is shown to be outside every sealed member's live area:
+/// one inside the area is the domain's path, and so is one that cannot be
+/// resolved at all, which is not shown to be outside it. Neither is printed,
+/// while a directory outside the area — where no sealed member can work — is
+/// named as it always was.
+#[test]
+fn a_graph_inside_its_domain_prints_no_directory_it_cannot_show_is_outside_its_area() {
+    let sandbox = Sandbox::inside();
+    sealed_single(&sandbox);
+    let started_dir = |dir: &str| {
+        let run = sandbox.run(&["run", "./graph.yaml", "--task", "do it", "--dir", dir]);
+        for surface in [&run.stdout, &run.stderr] {
+            assert!(!surface.contains(CANARY), "{surface}");
+        }
+        run.of_kind("graph-started")[0]["payload"]["dir"].clone()
+    };
+    assert_eq!(started_dir(&sandbox.dir()), "");
+    let unresolved = format!("{}/not-created", sandbox.dir());
+    assert_eq!(started_dir(&unresolved), "");
+    let outside = sandbox.workspace.dir().display().to_string();
+    assert_eq!(started_dir(&outside), outside.as_str());
 }
 
 /// A graph of one sealed single-sided member, `solo`.
@@ -1151,10 +1311,10 @@ const SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(7);
 /// own death is the rule and the cause.
 #[test]
 fn a_sealed_member_that_goes_silent_is_condemned_by_the_stall_rule() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::inside();
     sealed_single(&sandbox);
-    let dir = sandbox.workspace.dir().display().to_string();
-    let mut env = sandbox.env();
+    let dir = sandbox.dir();
+    let mut env = sandbox.graph_env();
     env.push(("ONEAGENTGRAPH_STALL_TIMEOUT", STALL.as_secs().to_string()));
     env.push(("ONEAGENTGRAPH_HEARTBEAT_TIMEOUT", "60".to_string()));
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -1188,11 +1348,11 @@ fn a_sealed_member_that_goes_silent_is_condemned_by_the_stall_rule() {
 /// — is not condemned however long the silence runs.
 #[test]
 fn a_sealed_member_whose_harness_is_working_is_not_condemned() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::inside();
     sealed_single(&sandbox);
     let release = sandbox.workspace.at("release");
-    let dir = sandbox.workspace.dir().display().to_string();
-    let mut env = sandbox.env();
+    let dir = sandbox.dir();
+    let mut env = sandbox.graph_env();
     env.push(("ONEAGENTGRAPH_STALL_TIMEOUT", STALL.as_secs().to_string()));
     env.push(("ONEAGENTGRAPH_HEARTBEAT_TIMEOUT", "60".to_string()));
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -1262,13 +1422,13 @@ fn two_sealed_members_share_one_inherited_area(repetition: usize) {
         "  two:\n    kind: onejudge\n    base_config: ./base.yaml\n",
         "    agent:\n      oneharness_config: ./open.toml\n",
         "    judge:\n      oneharness_config: ./open.toml\n",
-        "    mode: bypass\n",
+        "    mode: auto\n",
         "  solo:\n    kind: oneharness\n    oneharness_config: ./open.toml\n",
     ));
     // The opener: this journey, opening the area the way a host does and
     // handing it to the graph's process.
     let live = sandbox.domain().open_live("opener").expect("a live area");
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = live.work_dir().display().to_string();
     let task = format!(
         "fake:complete-now fake:entered={} fake:hold={}",
         entered.display(),
@@ -1374,7 +1534,7 @@ fn a_hosted_sealed_member_refuses_the_clocks_only_an_inherited_area_can_keep() {
             "    base_config: ./base.yaml\n",
             "    agent:\n      oneharness_config: ./open.toml\n",
             "    judge:\n      oneharness_config: ./open.toml\n",
-            "    mode: bypass\n",
+            "    mode: auto\n",
             "    scheduled_notes:\n",
             "      - {{id: report, every: 60, addressee: supervisor, text: Report now.}}\n",
         ),
@@ -1408,7 +1568,7 @@ fn a_background_paced_sealed_conversation_beside_a_sealed_sibling_is_refused() {
             "    base_config: ./base.yaml\n",
             "    agent:\n      oneharness_config: ./open.toml\n",
             "    judge:\n      oneharness_config: ./open.toml\n",
-            "    mode: bypass\n",
+            "    mode: auto\n",
             "    schedule: {{every: 60, start_after: 0}}\n",
             "  worker:\n    kind: oneharness\n    domain: {domain}\n",
             "    oneharness_config: ./open.toml\n",
@@ -1591,7 +1751,7 @@ fn a_hosted_sealed_member_refuses_reset_on_and_judge_only() {
             "    base_config: ./base.yaml\n",
             "    agent:\n      oneharness_config: ./open.toml\n",
             "    judge:\n      oneharness_config: ./open.toml\n",
-            "    mode: bypass\n",
+            "    mode: auto\n",
         ),
         domain = DOMAIN,
     );
@@ -1650,12 +1810,12 @@ fn a_graph_inside_its_domain_keeps_scheduled_notes_and_judges_a_sealed_member() 
         "    base_config: ./base.yaml\n",
         "    agent:\n      oneharness_config: ./open.toml\n",
         "    judge:\n      oneharness_config: ./open.toml\n",
-        "    mode: bypass\n",
+        "    mode: auto\n",
         "    scheduled_notes:\n",
         "      - {id: report, every: 3600, addressee: supervisor, text: Report now.}\n",
     ));
     let live = sandbox.domain().open_live("opener").expect("a live area");
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = live.work_dir().display().to_string();
     let mut env = sandbox.env();
     env.extend(
         live.child_env()
@@ -1674,6 +1834,7 @@ fn a_graph_inside_its_domain_keeps_scheduled_notes_and_judges_a_sealed_member() 
         ],
         &env,
     );
+    eprintln!("DBG STORE {}", sandbox.stored());
     run.expect_code(0);
     assert_eq!(
         of(&run, "two", "member-settled")[0]["payload"]["domain"],
@@ -1805,12 +1966,15 @@ fn member_host_refuses_a_spec_it_cannot_read() {
     }
 }
 
-/// A hosted sealed conversation that reaches its turn cap without completing
-/// crosses the process boundary as the incomplete settle it is: the graph
-/// records it incomplete and exits 1.
+/// A sealed conversation that reaches its turn cap without completing settles
+/// as the incomplete settle it is: the graph records it incomplete and exits 1.
+/// Run inside its domain, because that is the one place a sealed conversation
+/// can do its work; a hosted one, in an area oneagentgraph opens itself, is
+/// refused before its first turn
+/// (`a_sealed_member_without_an_inherited_area_is_refused_beside_an_unsealed_one_that_settles`).
 #[test]
-fn a_hosted_sealed_conversation_that_never_completes_settles_incomplete() {
-    let sandbox = Sandbox::new();
+fn a_sealed_conversation_that_never_completes_settles_incomplete() {
+    let sandbox = Sandbox::inside();
     sandbox.profile("open.toml", None, "incomplete", &[("cleared", &[])]);
     sandbox.workspace.graph(&two_party(
         14,
@@ -1818,7 +1982,7 @@ fn a_hosted_sealed_conversation_that_never_completes_settles_incomplete() {
         "open.toml",
         "      oneharness_config: ./open.toml\n",
     ));
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = sandbox.dir();
     let run = sandbox.run(&[
         "run",
         "./graph.yaml",
@@ -1833,6 +1997,38 @@ fn a_hosted_sealed_conversation_that_never_completes_settles_incomplete() {
     assert_eq!(settled[0]["payload"]["completed"], false);
     assert_eq!(settled[0]["payload"]["domain"], DOMAIN);
     assert_eq!(sandbox.workspace.record()["members"]["two"], "incomplete");
+    // The refusal its note spool closed with — what a note still in flight is
+    // answered — is the classification alone, never the supervisor's decision
+    // quoted, because the spool is under the run's state directory.
+    let run_id = sandbox.workspace.record()["run_id"]
+        .as_str()
+        .expect("the run recorded its id")
+        .to_string();
+    assert_eq!(
+        spool_closed_with(&sandbox, &run_id, "two"),
+        serde_json::json!({
+            "member_settled": {"outcome": "its conversation ended without completing"},
+        })
+    );
+}
+
+/// The refusal `member`'s note spool in run `run_id` closed with, as written
+/// under the run's state directory.
+fn spool_closed_with(sandbox: &Sandbox, run_id: &str, member: &str) -> Value {
+    let closed: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            sandbox
+                .workspace
+                .state()
+                .join(run_id)
+                .join("members")
+                .join(member)
+                .join("notes/closed.json"),
+        )
+        .expect("the spool closed"),
+    )
+    .expect("the close is JSON");
+    serde_json::from_str(closed["reason"].as_str().expect("a reason")).expect("the reason is JSON")
 }
 
 /// A profile served over https seals its member exactly as one on disk does:
@@ -1880,13 +2076,13 @@ fn a_profile_served_over_https_seals_its_member_like_one_on_disk() {
 /// path.
 #[test]
 fn a_continuing_run_starts_a_sealed_conversation_fresh() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::inside();
     sandbox.profile("open.toml", None, "continued", &[("cleared", &[])]);
     let reviewer = "      oneharness_config: ./open.toml\n";
     sandbox
         .workspace
         .graph(&two_party(14, Some(DOMAIN), "open.toml", reviewer));
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = sandbox.dir();
     let task = [
         "run",
         "./graph.yaml",
@@ -1900,6 +2096,14 @@ fn a_continuing_run_starts_a_sealed_conversation_fresh() {
         .as_str()
         .expect("the run recorded its id")
         .to_string();
+    // The completed conversation's spool closed on its classification alone,
+    // not on its supervisor's decision quoted.
+    assert_eq!(
+        spool_closed_with(&sandbox, &earlier, "two"),
+        serde_json::json!({
+            "conversation_completed": {"completion_reason": "its conversation completed"},
+        })
+    );
     let mut continuing = task.to_vec();
     continuing.extend(["--continues", &earlier]);
     let run = sandbox.run(&continuing);
@@ -1922,7 +2126,7 @@ fn a_continuing_run_starts_a_sealed_conversation_fresh() {
 /// `no-turn`, and nothing waited on.
 #[test]
 fn an_interrupt_of_a_sealed_member_between_firings_answers_no_turn() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::inside();
     sandbox.profile("solo.toml", None, "between", &[("cleared", &[])]);
     sandbox.workspace.graph(&format!(
         concat!(
@@ -1934,8 +2138,8 @@ fn an_interrupt_of_a_sealed_member_between_firings_answers_no_turn() {
         ),
         domain = DOMAIN,
     ));
-    let dir = sandbox.workspace.dir().display().to_string();
-    let env = sandbox.env();
+    let dir = sandbox.dir();
+    let env = sandbox.graph_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let child = sandbox.workspace.spawn_with(
         &[
@@ -1995,7 +2199,7 @@ fn an_interrupt_of_a_sealed_member_between_firings_answers_no_turn() {
 /// which it stepped past and why as a classification, and settles.
 #[test]
 fn a_sealed_chain_that_falls_through_names_the_candidate_it_stepped_past() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::inside();
     sandbox.profile(
         "solo.toml",
         None,
@@ -2013,7 +2217,7 @@ fn a_sealed_chain_that_falls_through_names_the_candidate_it_stepped_past() {
         ),
         domain = DOMAIN,
     ));
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = sandbox.dir();
     let run = sandbox.run(&[
         "run",
         "./graph.yaml",
@@ -2049,13 +2253,13 @@ fn held_single(
         sandbox.workspace.at("entered"),
         sandbox.workspace.at("release"),
     );
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = sandbox.dir();
     let task = format!(
         "fake:complete-now fake:entered={} fake:hold={}",
         entered.display(),
         release.display()
     );
-    let mut env = sandbox.env();
+    let mut env = sandbox.graph_env();
     env.extend(extra.iter().cloned());
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let child = sandbox.workspace.spawn_with(
@@ -2075,7 +2279,7 @@ fn held_single(
 /// outcome `invalid`, with what oneharness said about it kept in the domain.
 #[test]
 fn a_redirection_a_sealed_turn_will_not_take_is_published_as_invalid() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::inside();
     // An `oneharness` whose `interrupt` refuses its input the way oneharness
     // does: on stderr, with its usage code, and no answer frame.
     let refusing = sandbox.script(
@@ -2116,7 +2320,7 @@ fn a_redirection_a_sealed_turn_will_not_take_is_published_as_invalid() {
 #[test]
 fn a_note_to_a_sealed_conversation_is_published_as_its_classification() {
     use oneagentgraph::control::{self, Addressee, Note, NoteDelivery};
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::inside();
     sandbox.profile("open.toml", None, "noted", &[("cleared", &[])]);
     sandbox.workspace.graph(&two_party(
         14,
@@ -2128,13 +2332,13 @@ fn a_note_to_a_sealed_conversation_is_published_as_its_classification() {
         sandbox.workspace.at("entered"),
         sandbox.workspace.at("release"),
     );
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = sandbox.dir();
     let task = format!(
         "fake:complete-now fake:entered={} fake:hold={}",
         entered.display(),
         release.display()
     );
-    let env = sandbox.env();
+    let env = sandbox.graph_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let child = sandbox.workspace.spawn_with(
         &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
@@ -2205,14 +2409,14 @@ fn a_paced_sealed_conversation_inside_its_domain_is_reset_by_its_reset_on() {
         "    base_config: ./base.yaml\n",
         "    agent:\n      oneharness_config: ./open.toml\n",
         "    judge:\n      oneharness_config: ./open.toml\n",
-        "    mode: bypass\n",
+        "    mode: auto\n",
         "    background: false\n",
         // Held an hour between turns, and restarted by the heartbeat the hold
         // itself keeps publishing.
         "    schedule: {every: 3600, start_after: 0, reset_on: {include: [{kind: member-heartbeat}]}}\n",
     ));
     let live = sandbox.domain().open_live("opener").expect("a live area");
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = live.work_dir().display().to_string();
     let mut env = sandbox.env();
     env.extend(
         live.child_env()
@@ -2263,7 +2467,7 @@ fn a_paced_sealed_conversation_inside_its_domain_is_reset_by_its_reset_on() {
 /// directory is its outward shape, naming the full one in the domain.
 #[test]
 fn a_sealed_member_asked_to_finish_keeps_its_report_as_its_outward_shape() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::inside();
     let (child, run_id, release) = held_single(&sandbox, &[]);
     sandbox
         .run(&["cancel", &run_id, "--mode", "finish"])
@@ -2303,7 +2507,7 @@ fn a_sealed_member_asked_to_finish_keeps_its_report_as_its_outward_shape() {
 /// classification, files nothing, and writes the redirection's words nowhere.
 #[test]
 fn an_interrupt_that_cannot_store_its_redirection_fails_and_writes_it_nowhere() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::inside();
     let (child, run_id, release) = held_single(&sandbox, &[]);
     let redirect = canary("unstored-redirection");
     // The same home, without the user-level file that declares the domains.
@@ -2358,10 +2562,10 @@ fn a_sealed_judge_only_run_that_fails_or_cannot_judge_withholds_its_words() {
         "    base_config: ./base.yaml\n",
         "    agent:\n      oneharness_config: ./open.toml\n",
         "    judge:\n      oneharness_config: ./open.toml\n",
-        "    mode: bypass\n",
+        "    mode: auto\n",
     ));
     let live = sandbox.domain().open_live("opener").expect("a live area");
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = live.work_dir().display().to_string();
     let env = inherited_env(&sandbox, &live);
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let judge = |name: &str, text: &str| {
@@ -2434,7 +2638,7 @@ fn a_sealed_judge_only_run_that_fails_or_cannot_judge_withholds_its_words() {
 #[test]
 fn a_note_withdrawn_from_a_sealed_conversation_is_published_as_its_classification() {
     use oneagentgraph::control::{self, Addressee, Note, NoteOffered};
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::inside();
     sandbox.profile("open.toml", None, "withdrawn", &[("cleared", &[])]);
     sandbox.workspace.graph(&two_party(
         14,
@@ -2446,13 +2650,13 @@ fn a_note_withdrawn_from_a_sealed_conversation_is_published_as_its_classificatio
         sandbox.workspace.at("entered"),
         sandbox.workspace.at("release"),
     );
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = sandbox.dir();
     let task = format!(
         "fake:complete-now fake:entered={} fake:hold={}",
         entered.display(),
         release.display()
     );
-    let env = sandbox.env();
+    let env = sandbox.graph_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let child = sandbox.workspace.spawn_with(
         &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
@@ -2530,14 +2734,14 @@ fn a_scheduled_note_of_a_sealed_conversation_fires_as_its_classification() {
             "    base_config: ./base.yaml\n",
             "    agent:\n      oneharness_config: ./open.toml\n",
             "    judge:\n      oneharness_config: ./open.toml\n",
-            "    mode: bypass\n",
+            "    mode: auto\n",
             "    scheduled_notes:\n",
             "      - {{id: report, every: 1, addressee: worker, text: {text:?}}}\n",
         ),
         text = canary("scheduled-note"),
     ));
     let live = sandbox.domain().open_live("opener").expect("a live area");
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = live.work_dir().display().to_string();
     let task = format!(
         "fake:complete-now fake:entered={} fake:hold={}",
         entered.display(),
@@ -2578,7 +2782,7 @@ fn a_scheduled_note_of_a_sealed_conversation_fires_as_its_classification() {
 /// refusal's prose only as its classification.
 #[test]
 fn a_sealed_conversation_that_falls_through_names_the_side_and_turn() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::inside();
     sandbox.profile(
         "split.toml",
         None,
@@ -2595,7 +2799,7 @@ fn a_sealed_conversation_that_falls_through_names_the_side_and_turn() {
         "split.toml",
         "      oneharness_config: ./open.toml\n",
     ));
-    let dir = sandbox.workspace.dir().display().to_string();
+    let dir = sandbox.dir();
     let run = sandbox.run(&[
         "run",
         "./graph.yaml",

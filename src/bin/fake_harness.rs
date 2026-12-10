@@ -448,6 +448,10 @@ fn answer_billing_handshake(argv: &[String], account: Option<Account>) {
     }));
 }
 
+/// The Claude Code release this double answers `--version` as: one past the
+/// 2.1.314 oneharness-core holds a sealed turn's harness to.
+const CLAUDE_CODE_VERSION: &str = "2.1.337";
+
 fn main() -> std::process::ExitCode {
     // `args_os`/`vars_os` rather than the Unicode-only iterators: both panic on
     // input this process did not choose, and a double that panics reports itself
@@ -458,6 +462,14 @@ fn main() -> std::process::ExitCode {
         .skip(1)
         .filter_map(|arg| arg.into_string().ok())
         .collect();
+    // The version probe oneharness-core 0.40.0 makes before a sealed Claude Code
+    // turn, which it runs only on a release whose sandbox it can hold the turn
+    // in. Answered in the real CLI's own spelling, with a release past that
+    // floor, and before anything a turn reads.
+    if argv == ["--version"] {
+        println!("{CLAUDE_CODE_VERSION} (Claude Code)");
+        return std::process::ExitCode::SUCCESS;
+    }
     // Claude Code's `/compact` is a launch of its own — `-p /compact --resume
     // <token> --fork-session` — and no turn: it answers before any sentinel or
     // refusal a turn reads.

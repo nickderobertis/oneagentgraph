@@ -490,6 +490,21 @@ impl Seal {
         self.owned
     }
 
+    /// Whether `dir` lies inside this member's live area, compared with links
+    /// followed: where a sealed run has to work from, and so a path that is
+    /// the domain's and never printed. A directory that cannot be resolved is
+    /// not shown to be outside, and is answered as inside.
+    #[must_use]
+    pub fn holds(&self, dir: &Path) -> bool {
+        match (
+            std::fs::canonicalize(dir),
+            std::fs::canonicalize(self.live.path()),
+        ) {
+            (Ok(dir), Ok(area)) => dir.starts_with(area),
+            _ => true,
+        }
+    }
+
     /// What every process started for this member is started with.
     #[must_use]
     pub fn child_env(&self) -> Vec<(String, String)> {

@@ -56,9 +56,12 @@ msrv-version := `sed -n 's/^rust-version *= *"\([^"]*\)".*/\1/p' Cargo.toml`
 # conversation's size through (`src/continuation.rs`). 0.35.0 is the CLI that
 # links core 0.38.0, which onejudge 0.28 refuses a CLI below, and the first
 # whose `interrupt` dials a sealed turn's socket inside its domain's live area
-# (`tests/e2e/sealed.rs`). The e2e suite reads this
+# (`tests/e2e/sealed.rs`). 0.37.0 is the CLI that links core 0.40.0, the
+# release onejudge 0.29 names as its floor: a two-party member's sealed sides
+# run through it, so it is what holds them in the same domain as the linked
+# core. The e2e suite reads this
 # number (`tests/e2e/support.rs`) and drives only a CLI at it.
-oneharness-version := "0.35.0"
+oneharness-version := "0.37.0"
 
 # The pruner `pool-maintenance` runs, which onevcs runs in this repository's idle
 # warm-pool slots (`onevcs.toml`). `just bootstrap` installs exactly this release

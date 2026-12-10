@@ -1198,7 +1198,7 @@ fn supervise(
         // conversation that could not take it rather than left for a caller to
         // time out on.
         if let Some(ending) = ending.as_ref() {
-            ending.end(&terminal_refusal(&answer));
+            ending.end(&terminal_refusal(&answer, emitter.domain().is_some()));
         }
         finish(
             answer,
@@ -1307,18 +1307,32 @@ type Answer = Result<RunSummary, Box<RunFailure>>;
 /// so the reason carried is the supervisor's own where it gave one: a `done_when`
 /// it re-judged, or the settled reason a loop that ended without a completion
 /// decision records.
-fn terminal_refusal(answer: &Answer) -> crate::note::Undelivered {
+///
+/// A **sealed** conversation's refusal is its classification alone, because
+/// it is written to the member's note spool under the run's state directory and
+/// answered to a caller outside the domain: a failure is "its conversation
+/// failed" without onejudge's own words, and a `done_when` decision is not
+/// quoted, since its criterion is withheld everywhere a sealed member
+/// publishes. Both are the domain's, kept in its store with the member's death
+/// and report. A sealed report's `settled_reason` is already one of onejudge's
+/// fixed classifications, so it is answered as it is.
+fn terminal_refusal(answer: &Answer, sealed: bool) -> crate::note::Undelivered {
     let Ok(summary) = answer else {
         let Err(failure) = answer else {
             unreachable!("the arm above")
         };
         return crate::note::Undelivered::MemberSettled {
-            outcome: format!("its conversation failed: {}", failure.error),
+            outcome: if sealed {
+                "its conversation failed".to_string()
+            } else {
+                format!("its conversation failed: {}", failure.error)
+            },
         };
     };
     let why = summary
         .done_when
         .as_ref()
+        .filter(|_| !sealed)
         .map(|done| {
             format!(
                 "its supervisor judged {:?} {}",
