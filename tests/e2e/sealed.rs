@@ -23,7 +23,9 @@ use std::path::{Path, PathBuf};
 use oneharness_core::io::confidentiality::{Domain, LiveArea};
 use serde_json::Value;
 
-use crate::support::{fake_harness, make_executable, oneharness_bin, until, Run, Workspace, BASE};
+use crate::support::{
+    fake_harness, make_executable, oneharness_bin, session_store, until, Run, Workspace, BASE,
+};
 
 /// What every planted string, and the domain root's own name, carries.
 const CANARY: &str = "qzcanary";
@@ -44,6 +46,17 @@ fn canary(what: &str) -> String {
 /// opener holds.
 struct Sandbox {
     workspace: Workspace,
+    /// Where the domains' roots live: short, and outside the workspace.
+    ///
+    /// A sealed Claude Code turn binds its sandbox's proxy socket under its live
+    /// area, and oneharness refuses the turn before it starts when that socket's
+    /// path would pass the platform's unix-socket bound — on macOS a domain root
+    /// past 56 bytes. A root inside the workspace tempdir under `/var/folders/…/T/`
+    /// is well past it, so the roots sit in the same short `/tmp` directory a
+    /// journey's session store does — named by its canonical path, so on macOS,
+    /// where `/tmp` is a link to `/private/tmp`, a member's worktree under the
+    /// live area is spelled the way the area itself resolves.
+    roots: tempfile::TempDir,
     live: Option<LiveArea>,
 }
 
@@ -51,6 +64,7 @@ impl Sandbox {
     fn new() -> Self {
         let sandbox = Self {
             workspace: Workspace::new(),
+            roots: session_store(),
             live: None,
         };
         std::fs::create_dir_all(sandbox.workspace.at("home/.config")).expect("a home");
@@ -114,7 +128,11 @@ impl Sandbox {
     }
 
     fn root_of(&self, domain: &str) -> PathBuf {
-        self.workspace.at(&format!("{CANARY}-root-{domain}"))
+        self.roots
+            .path()
+            .canonicalize()
+            .expect("the roots' directory resolves")
+            .join(format!("{CANARY}-root-{domain}"))
     }
 
     /// The sealed domain's root.

@@ -412,8 +412,9 @@ impl Workspace {
 /// the workspace put the socket past the bound, oneharness refused `--control`
 /// for a run it could not bind one for, and every parked-turn journey timed out
 /// waiting for a turn that was never controllable. `/tmp` keeps the prefix to a
-/// dozen bytes on both unix platforms; nothing else needs it, so the fallback is
-/// the platform's own temp directory.
+/// dozen bytes on both unix platforms, and a sealed journey's domain roots sit
+/// in one for the same reason; where there is no `/tmp`, the fallback is the
+/// platform's own temp directory.
 pub fn session_store() -> tempfile::TempDir {
     let root = Path::new("/tmp");
     let mut builder = tempfile::Builder::new();
