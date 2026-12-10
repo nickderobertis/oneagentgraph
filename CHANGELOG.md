@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1](https://github.com/nickderobertis/oneagentgraph/compare/v0.19.0...v0.19.1) - 2026-12-10
+
+### Fixed
+
+- *(deps)* require the onejudge and oneharness-core releases that carry domain export ([#327](https://github.com/nickderobertis/oneagentgraph/pull/327))
+
 ## [0.19.0](https://github.com/nickderobertis/oneagentgraph/compare/v0.18.0...v0.19.0) - 2026-12-09
 
 ### Added
