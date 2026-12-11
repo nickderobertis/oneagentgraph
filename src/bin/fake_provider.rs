@@ -39,6 +39,17 @@
 //! either setting is refused, so a journey cannot accidentally exercise the
 //! ordinary completed-turn answer.
 //!
+//! `--marked-by PATH --tally PATH` answers as a judge whose every word is
+//! planted, for a journey that searches for those words where they must not be:
+//! each answer's text is the mark read from the first file, suffixed by what it
+//! is (`-stderr` on standard error every launch, `-message` and `-reason` on the
+//! first `supervisor` request, `-done-reason` on every later one, which
+//! completes, `-verdict-reason` and `-assessment` for `judge` and `assess`). The
+//! mark is read from a file rather than the argv because a sealed member's
+//! command judge is launched inside its domain while its argv is the graph's
+//! own, written outside it. The second file counts the `supervisor` requests,
+//! one line each, across the launches onejudge makes per operation.
+//!
 //! What would close this: `pub` access to that responder from the onejudge
 //! *library* under the same feature, which would make this file three lines. That
 //! is an upstream proposal, not a change to make from here.
@@ -86,7 +97,94 @@ fn steers(task: &str, sentinel: &str) -> bool {
     task.contains(&format!("fake:{sentinel}"))
 }
 
+/// The `--marked-by` judge: the planted mark, and the file counting its
+/// `supervisor` requests.
+struct Marked {
+    mark: String,
+    tally: std::path::PathBuf,
+}
+
+impl Marked {
+    /// The argv's `--marked-by PATH --tally PATH`, both or neither; anything
+    /// else on it is refused, so a typo is not a judge answering unmarked.
+    fn from_args() -> Result<Option<Self>, String> {
+        let argv: Vec<String> = std::env::args().skip(1).collect();
+        let (mut mark, mut tally) = (None, None);
+        let mut at = 0;
+        while at < argv.len() {
+            let value = argv
+                .get(at + 1)
+                .ok_or_else(|| format!("{} takes a path", argv[at]))?;
+            match argv[at].as_str() {
+                "--marked-by" => {
+                    let text = std::fs::read_to_string(value)
+                        .map_err(|error| format!("cannot read the mark at {value:?}: {error}"))?;
+                    let text = text.trim();
+                    if text.is_empty() {
+                        return Err(format!("the mark at {value:?} is empty"));
+                    }
+                    mark = Some(text.to_string());
+                }
+                "--tally" => tally = Some(std::path::PathBuf::from(value)),
+                other => return Err(format!("unknown argument {other:?}")),
+            }
+            at += 2;
+        }
+        match (mark, tally) {
+            (Some(mark), Some(tally)) => Ok(Some(Self { mark, tally })),
+            (None, None) => Ok(None),
+            _ => Err("--marked-by and --tally are given together".to_string()),
+        }
+    }
+
+    /// `what`, marked.
+    fn word(&self, what: &str) -> String {
+        format!("{}-{what}", self.mark)
+    }
+
+    /// The answer to `op`: the first `supervisor` request sends the worker
+    /// round again, every later one completes.
+    fn answer(&self, op: Option<&str>) -> Result<Value, String> {
+        Ok(match op {
+            Some("supervisor") => {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.tally)
+                    .and_then(|mut file| writeln!(file, "supervisor"))
+                    .map_err(|error| format!("cannot count in {:?}: {error}", self.tally))?;
+                let asked = std::fs::read_to_string(&self.tally)
+                    .map_err(|error| format!("cannot read {:?}: {error}", self.tally))?
+                    .lines()
+                    .count();
+                if asked <= 1 {
+                    json!({
+                        "completion": false,
+                        "message": self.word("message"),
+                        "reason": self.word("reason"),
+                    })
+                } else {
+                    json!({"completion": true, "reason": self.word("done-reason")})
+                }
+            }
+            Some("judge") => json!({"value": true, "reason": self.word("verdict-reason")}),
+            Some("assess") => json!({"text": self.word("assessment")}),
+            _ => json!({"message": "next", "stop": false}),
+        })
+    }
+}
+
 fn main() -> std::process::ExitCode {
+    let marked = match Marked::from_args() {
+        Ok(marked) => marked,
+        Err(why) => {
+            eprintln!("fake-provider: {why}");
+            return std::process::ExitCode::from(1);
+        }
+    };
+    if let Some(marked) = &marked {
+        eprintln!("{}", marked.word("stderr"));
+    }
     let mut raw = String::new();
     if std::io::stdin().read_to_string(&mut raw).is_err() {
         eprintln!("fake-provider: could not read the request");
@@ -173,6 +271,18 @@ fn main() -> std::process::ExitCode {
     } else {
         None
     };
+    if let Some(marked) = &marked {
+        return match marked.answer(op) {
+            Ok(response) => {
+                println!("{response}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("fake-provider: {why}");
+                std::process::ExitCode::from(1)
+            }
+        };
+    }
     let response = match op {
         // The unified per-turn supervisor: it decides completion, or supplies the
         // next simulated-user message.
