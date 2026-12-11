@@ -61,7 +61,6 @@ fn read_text(path: &str) -> String {
         .to_string()
 }
 
-/// The argv steered from: `FAKE_VIEW_ARGV` when it is set, else this process's.
 fn steering() -> Vec<String> {
     match std::env::var("FAKE_VIEW_ARGV") {
         Ok(json) => serde_json::from_str(&json).unwrap_or_else(|error| {

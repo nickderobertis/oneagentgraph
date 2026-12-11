@@ -137,16 +137,15 @@ impl Marked {
         }
     }
 
-    /// `what`, marked.
     fn word(&self, what: &str) -> String {
         format!("{}-{what}", self.mark)
     }
 
     /// The answer to `op`: the first `supervisor` request sends the worker
     /// round again, every later one completes.
-    fn answer(&self, op: Option<&str>) -> Result<Value, String> {
+    fn answer(&self, op: Op) -> Result<Value, String> {
         Ok(match op {
-            Some("supervisor") => {
+            Op::Supervisor => {
                 std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -167,10 +166,32 @@ impl Marked {
                     json!({"completion": true, "reason": self.word("done-reason")})
                 }
             }
-            Some("judge") => json!({"value": true, "reason": self.word("verdict-reason")}),
-            Some("assess") => json!({"text": self.word("assessment")}),
-            _ => json!({"message": "next", "stop": false}),
+            Op::Judge => json!({"value": true, "reason": self.word("verdict-reason")}),
+            Op::Assess => json!({"text": self.word("assessment")}),
+            Op::User => json!({"message": "next", "stop": false}),
         })
+    }
+}
+
+/// The operations onejudge's protocol asks a command provider, so the marked
+/// judge answers each by name and refuses any other.
+#[derive(Clone, Copy)]
+enum Op {
+    Supervisor,
+    User,
+    Judge,
+    Assess,
+}
+
+impl Op {
+    fn parse(op: Option<&str>) -> Result<Self, String> {
+        match op {
+            Some("supervisor") => Ok(Self::Supervisor),
+            Some("user") => Ok(Self::User),
+            Some("judge") => Ok(Self::Judge),
+            Some("assess") => Ok(Self::Assess),
+            other => Err(format!("unknown op {other:?}")),
+        }
     }
 }
 
@@ -272,7 +293,7 @@ fn main() -> std::process::ExitCode {
         None
     };
     if let Some(marked) = &marked {
-        return match marked.answer(op) {
+        return match Op::parse(op).and_then(|op| marked.answer(op)) {
             Ok(response) => {
                 println!("{response}");
                 std::process::ExitCode::SUCCESS
