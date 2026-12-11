@@ -12,6 +12,14 @@
 //! name of the domain's root, so one search finds any of them, and any path
 //! under the root, in a place it must never reach. Nothing here is real data:
 //! every value is synthetic and says so.
+//!
+//! **Platforms.** Every journey runs on Linux, macOS, and Windows, except the
+//! ones that deliver an interrupt or a note: those reach a live turn through
+//! oneharness's control socket, which is a unix domain socket, so they are
+//! `cfg(unix)` exactly as `tests/e2e/interrupt.rs` and `tests/e2e/note.rs` are.
+//! Every program a journey plants is a compiled fixture rather than a shell
+//! script for the same reason — the one shell script left is the `oneharness`
+//! wrapper an interrupt journey delivers through.
 
 // llmlint: ignore-file[e2e_not_mocked] the same declaration its sibling journey
 // files carry, and for the same reason — see tests/e2e/support.rs: the paid
@@ -24,8 +32,11 @@ use oneharness_core::io::confidentiality::{Domain, LiveArea};
 use serde_json::Value;
 
 use crate::support::{
-    fake_harness, make_executable, oneharness_bin, session_store, until, Run, Workspace, BASE,
+    fake_harness, fake_llmlint, fake_provider, fake_view, session_store, until, Run, Running,
+    Workspace, BASE,
 };
+#[cfg(unix)]
+use crate::support::{make_executable, oneharness_bin};
 
 /// What every planted string, and the domain root's own name, carries.
 const CANARY: &str = "qzcanary";
@@ -128,11 +139,7 @@ impl Sandbox {
     }
 
     fn root_of(&self, domain: &str) -> PathBuf {
-        self.roots
-            .path()
-            .canonicalize()
-            .expect("the roots' directory resolves")
-            .join(format!("{CANARY}-root-{domain}"))
+        resolved(self.roots.path()).join(format!("{CANARY}-root-{domain}"))
     }
 
     /// The sealed domain's root.
@@ -212,6 +219,7 @@ impl Sandbox {
     }
 
     /// An executable shell script at `name`.
+    #[cfg(unix)]
     fn script(&self, name: &str, body: &str) -> PathBuf {
         let path = self.workspace.write(name, &format!("#!/bin/sh\n{body}"));
         make_executable(&path);
@@ -282,6 +290,22 @@ impl Sandbox {
         walk(&self.workspace.state(), &mut all);
         all
     }
+}
+
+/// `path` resolved through every link above it, as the platform spells it for
+/// the processes a journey starts: on Windows that is the drive path rather
+/// than the `\\?\` form `canonicalize` answers with, which the paths a run is
+/// handed would otherwise be compared against in two spellings.
+fn resolved(path: &Path) -> PathBuf {
+    let canonical = path.canonicalize().expect("the path resolves");
+    #[cfg(windows)]
+    if let Some(drive) = canonical
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+    {
+        return PathBuf::from(drive);
+    }
+    canonical
 }
 
 /// The events of `run` one member published, by kind.
@@ -405,38 +429,26 @@ fn a_sealed_member_without_an_inherited_area_is_refused_beside_an_unsealed_one_t
     assert!(of(&run, "open", "member-settled")[0]["payload"]["report_path"].is_string());
 }
 
-/// A command judge speaking onejudge's `docs/protocol.md`: it says something on
-/// stderr, answers `completion:false` with a message on its first `supervisor`
-/// request and `completion:true` after, and marks every word of every answer.
-fn command_judge(sandbox: &Sandbox) {
-    let asked = sandbox.workspace.at("scan.requests");
-    sandbox.script(
-        "judge.sh",
-        &format!(
-            r#"IFS= read -r request
-printf '%s\n' "$request" >> {asked:?}
-printf '%s\n' {stderr:?} >&2
-case "$request" in
-  *'"op":"supervisor"'*)
-    if [ "$(grep -c '"op":"supervisor"' {asked:?})" -le 1 ]; then
-      printf '%s\n' '{{"completion":false,"message":{message:?},"reason":{reason:?}}}'
-    else
-      printf '%s\n' '{{"completion":true,"reason":{done:?}}}'
-    fi ;;
-  *'"op":"judge"'*) printf '%s\n' '{{"value":true,"reason":{verdict:?}}}' ;;
-  *'"op":"assess"'*) printf '%s\n' '{{"text":{assessment:?}}}' ;;
-  *) printf '%s\n' '{{"message":"next","stop":false}}' ;;
-esac
-"#,
-            asked = asked.display().to_string(),
-            stderr = canary("scan-stderr"),
-            message = canary("scan-message"),
-            reason = canary("scan-reason"),
-            done = canary("scan-done-reason"),
-            verdict = canary("scan-verdict-reason"),
-            assessment = canary("scan-assessment"),
-        ),
-    );
+/// The command judge's program, as the graph names it: relative, so it is
+/// anchored to the graph document's directory.
+fn judge_program() -> String {
+    format!("./judge{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// A command judge speaking onejudge's `docs/protocol.md`, as the judge entry a
+/// graph lists it by: the compiled provider fixture, copied beside the graph,
+/// marking every word of every answer — on stderr, a `completion:false` with a
+/// message on its first `supervisor` request, and `completion:true` after.
+fn command_judge(sandbox: &Sandbox) -> String {
+    std::fs::copy(fake_provider(), sandbox.workspace.at(&judge_program()))
+        .expect("the judge is copied beside the graph");
+    let mark = sandbox.workspace.write("scan.mark", &canary("scan"));
+    format!(
+        "      - command: [{:?}, --marked-by, {:?}, --tally, {:?}]\n        label: scan\n",
+        judge_program(),
+        mark.display().to_string(),
+        sandbox.workspace.at("scan.requests").display().to_string(),
+    )
 }
 
 /// The canary sweep's graph: a sealed two-party member judged by a harness
@@ -456,23 +468,25 @@ fn sweep_graph(sandbox: &Sandbox) {
             ("second", &[("FAKE_HARNESS_REFUSAL", "auth")]),
         ],
     );
-    command_judge(sandbox);
-    sandbox.script(
-        "view-ok.sh",
-        &format!(
-            "printf '%s\\n' {:?}\nprintf '%s\\n' {:?} >&2\n",
-            canary("view-ok-stdout"),
-            canary("view-ok-stderr")
-        ),
-    );
-    sandbox.script(
-        "view-fail.sh",
-        &format!(
-            "printf '%s\\n' {:?}\nprintf '%s\\n' {:?} >&2\nexit 1\n",
-            canary("view-fail-stdout"),
-            canary("view-fail-stderr")
-        ),
-    );
+    let scan = command_judge(sandbox);
+    // What each view prints is read from a file: a view's argv is the graph's
+    // own and is published on its outward event, so a canary there would be a
+    // leak this journey planted itself.
+    let planted = |what: &str| {
+        sandbox
+            .workspace
+            .write(&format!("{what}.txt"), &canary(what))
+            .display()
+            .to_string()
+    };
+    let view = |stdout: &str, stderr: &str| {
+        format!(
+            "{:?}, --say-from, {:?}, --complain-from, {:?}",
+            fake_view(),
+            planted(stdout),
+            planted(stderr)
+        )
+    };
     sandbox.workspace.write(
         "sealed.base.yaml",
         &format!(
@@ -492,28 +506,30 @@ fn sweep_graph(sandbox: &Sandbox) {
             "    agent:\n      oneharness_config: ./two.toml\n",
             "    judge:\n",
             "      - oneharness_config: ./two.judge.toml\n        label: reviewer\n",
-            "      - command: [./judge.sh]\n        label: scan\n",
+            "{scan}",
             "    mode: auto\n",
             "  solo:\n    kind: oneharness\n    domain: {domain}\n",
             "    oneharness_config: ./solo.toml\n",
             "    task: {solo_task:?}\n",
             "    pre_turn:\n",
-            "      - {{command: [{view_ok:?}], label: queue}}\n",
-            "      - {{command: [{view_fail:?}], label: broken}}\n",
+            "      - {{command: [{view_ok}], label: queue}}\n",
+            "      - {{command: [{view_fail}, --fail, \"1\"], label: broken}}\n",
             "  dead:\n    kind: oneharness\n    domain: {domain}\n",
             "    oneharness_config: ./dead.toml\n",
             "    task: {dead_task:?}\n",
         ),
         fake = fake_harness(),
         domain = DOMAIN,
-        // A view runs in its member's own directory, so each is named whole.
-        view_ok = sandbox.workspace.at("view-ok.sh").display().to_string(),
-        view_fail = sandbox.workspace.at("view-fail.sh").display().to_string(),
+        scan = scan,
+        view_ok = view("view-ok-stdout", "view-ok-stderr"),
+        view_fail = view("view-fail-stdout", "view-fail-stderr"),
         // Held rather than parked: a judge's prompt embeds the transcript, so
         // every sentinel here reaches each judge too, and a hold whose file
-        // exists by then holds nobody.
+        // exists by then holds nobody. It narrates, as a real harness's turn
+        // does, which is where a conversation's published word count comes
+        // from where no interrupt opens a narrating turn of its own.
         two_task = format!(
-            "{} fake:entered={} fake:hold={}",
+            "{} fake:narrate fake:entered={} fake:hold={}",
             canary("two-prompt"),
             sandbox.workspace.at("two-parked").display(),
             sandbox.workspace.at("two-first-release").display()
@@ -530,6 +546,7 @@ fn sweep_graph(sandbox: &Sandbox) {
 /// The `oneharness` a sweep's run delivers its interrupts through: the real
 /// one, with what an interrupt process prints marked — and the second
 /// interrupt failing in words of its own, having delivered nothing.
+#[cfg(unix)]
 fn marked_oneharness(sandbox: &Sandbox) -> PathBuf {
     let count = sandbox.workspace.at("interrupts.count");
     sandbox.script(
@@ -575,20 +592,81 @@ fn is(event: &Value, member: &str, kind: &str) -> bool {
     event["kind"] == kind && event["labels"]["member"] == member
 }
 
+/// The two interrupts a sweep delivers to its held conversation, and what each
+/// interrupt process printed.
+#[cfg(unix)]
+struct Interrupts {
+    redirect: String,
+    delivered: Run,
+    failed: Run,
+}
+
+#[cfg(unix)]
+impl Interrupts {
+    /// Redirect the held worker turn, release it, and once the redirected turn
+    /// is in flight send a second interrupt whose delivery fails.
+    fn deliver(sandbox: &Sandbox, run_id: &str) -> Self {
+        // An interrupt redirects the held turn: its words go into the domain,
+        // and what comes back is a classification. The turn it opens says what
+        // it is doing as it works, the way a real harness's does — which is
+        // where a two-party member's reply gets its count from.
+        let redirect = format!(
+            "{} fake:narrate fake:entered={} fake:hold={}",
+            canary("interrupt-text"),
+            sandbox.workspace.at("two-redirected").display(),
+            sandbox.workspace.at("two-release").display(),
+        );
+        let delivered = sandbox.run(&["interrupt", run_id, "two", "--input", &redirect]);
+        delivered.expect_code(0);
+        std::fs::write(sandbox.workspace.at("two-first-release"), "go").expect("release");
+        until("the redirected turn to be in flight", || {
+            sandbox.workspace.at("two-redirected").exists()
+        });
+        // A second one whose delivery fails, in the interrupt process's own words.
+        let failed = sandbox.run(&["interrupt", run_id, "two"]);
+        failed.expect_code(1);
+        std::fs::write(sandbox.workspace.at("two-release"), "go").expect("release");
+        Self {
+            redirect,
+            delivered,
+            failed,
+        }
+    }
+
+    /// Each interrupt published its outcome, and no reason; the delivered one
+    /// reached the sealed conversation, whose turn it opened is the one the
+    /// sweep then released.
+    fn assert_classified(&self, sandbox: &Sandbox) {
+        let outcome = |run: &Run| run.of_kind("turn-interrupted")[0]["payload"].clone();
+        let (landed, missed) = (outcome(&self.delivered), outcome(&self.failed));
+        assert_eq!(landed["outcome"], "delivered", "{landed}");
+        assert_eq!(landed["delivered"], true, "{landed}");
+        assert_eq!(landed["input_bytes"], self.redirect.len(), "{landed}");
+        assert_eq!(landed["domain"], DOMAIN, "{landed}");
+        assert_eq!(missed["outcome"], "failed", "{missed}");
+        assert_eq!(missed["reason"], "", "{missed}");
+        assert_eq!(missed["domain"], DOMAIN, "{missed}");
+        assert!(sandbox.workspace.at("two-redirected").exists());
+    }
+}
+
 /// The canary sweep: a sealed member of each kind run in one graph inside its
 /// domain, with a distinct canary planted everywhere sealed content lives,
 /// across a settle, a failing pre-turn view, a command judge that sends the
-/// worker round again, an exhausted chain, a delivered interrupt and a failed
-/// one — and no canary reaches anything outside the domain, while every one
-/// reads back from its store.
+/// worker round again, an exhausted chain, and — where a turn can be
+/// interrupted — a delivered interrupt and a failed one, and no canary reaches
+/// anything outside the domain, while every one reads back from its store.
 #[test]
 fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store() {
     let sandbox = Sandbox::inside();
     sweep_graph(&sandbox);
-    let marked = marked_oneharness(&sandbox);
     let dir = sandbox.dir();
     let mut env = sandbox.graph_env();
-    env.push(("ONEAGENTGRAPH_ONEHARNESS_BIN", marked.display().to_string()));
+    #[cfg(unix)]
+    env.push((
+        "ONEAGENTGRAPH_ONEHARNESS_BIN",
+        marked_oneharness(&sandbox).display().to_string(),
+    ));
     // A heartbeat is published a quarter of the way to its own deadline, so a
     // shorter deadline is what lets this journey see one soon after the failed
     // view rather than fifteen seconds later.
@@ -596,7 +674,7 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let child = sandbox
         .workspace
-        .spawn_with(&["run", "./graph.yaml", "--dir", &dir], &env);
+        .start_with(&["run", "./graph.yaml", "--dir", &dir], &env);
 
     // Sealed members of one domain run one at a time, in wave order: the
     // refused chain first, then the single-sided member, then the conversation.
@@ -620,38 +698,18 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
     until("the sealed worker's turn to be in flight", || {
         sandbox.workspace.at("two-parked").exists()
     });
-    let run_id = sandbox.workspace.record()["run_id"]
-        .as_str()
-        .expect("the run recorded its id")
-        .to_string();
-
-    // An interrupt redirects the held turn: its words go into the domain, and
-    // what comes back is a classification. The turn it opens says what it is
-    // doing as it works, the way a real harness's does — which is where a
-    // two-party member's reply gets its count from.
-    let redirect = format!(
-        "{} fake:narrate fake:entered={} fake:hold={}",
-        canary("interrupt-text"),
-        sandbox.workspace.at("two-redirected").display(),
-        sandbox.workspace.at("two-release").display(),
-    );
-    let delivered = sandbox.run(&["interrupt", &run_id, "two", "--input", &redirect]);
-    delivered.expect_code(0);
-    std::fs::write(sandbox.workspace.at("two-first-release"), "go").expect("release");
-    until("the redirected turn to be in flight", || {
-        sandbox.workspace.at("two-redirected").exists()
-    });
-    // A second one whose delivery fails, in the interrupt process's own words.
-    let failed = sandbox.run(&["interrupt", &run_id, "two"]);
-    failed.expect_code(1);
-    std::fs::write(sandbox.workspace.at("two-release"), "go").expect("release");
-
-    let output = child.wait_with_output().expect("the run finishes");
-    let run = Run {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    #[cfg(unix)]
+    let interrupts = {
+        let run_id = sandbox.workspace.record()["run_id"]
+            .as_str()
+            .expect("the run recorded its id")
+            .to_string();
+        Interrupts::deliver(&sandbox, &run_id)
     };
+    #[cfg(not(unix))]
+    std::fs::write(sandbox.workspace.at("two-first-release"), "go").expect("release");
+
+    let run = child.finish();
     let stored = sandbox.stored();
     if run.code != 1 {
         eprintln!("--- store ---\n{stored}");
@@ -662,15 +720,28 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
     // Nothing outside the domain holds a canary: not the merged stream, not
     // this process's own streams, not either interrupt's output, not one file
     // under the run's state directory.
-    for (surface, text) in [
+    let state = sandbox.state_text();
+    #[cfg(not(unix))]
+    let interrupted: [(&str, &String); 0] = [];
+    #[cfg(unix)]
+    let interrupted = [
+        (
+            "the delivered interrupt's stdout",
+            &interrupts.delivered.stdout,
+        ),
+        (
+            "the delivered interrupt's stderr",
+            &interrupts.delivered.stderr,
+        ),
+        ("the failed interrupt's stdout", &interrupts.failed.stdout),
+        ("the failed interrupt's stderr", &interrupts.failed.stderr),
+    ];
+    let surfaces = [
         ("the run's stdout", &run.stdout),
         ("the run's stderr", &run.stderr),
-        ("the delivered interrupt's stdout", &delivered.stdout),
-        ("the delivered interrupt's stderr", &delivered.stderr),
-        ("the failed interrupt's stdout", &failed.stdout),
-        ("the failed interrupt's stderr", &failed.stderr),
-        ("the run's state directory", &sandbox.state_text()),
-    ] {
+        ("the run's state directory", &state),
+    ];
+    for (surface, text) in surfaces.into_iter().chain(interrupted) {
         if let Some(at) = text.find(CANARY) {
             let from = text[..at].rfind('\n').map_or(0, |line| line + 1);
             let to = text[at..].find('\n').map_or(text.len(), |end| at + end);
@@ -679,7 +750,16 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
     }
 
     // Every canary reads back from the domain store with the domain's key.
-    for planted in [
+    #[cfg(not(unix))]
+    let interrupt_words: [&str; 0] = [];
+    #[cfg(unix)]
+    let interrupt_words = [
+        "interrupt-text",
+        "interrupt1-stderr",
+        "interrupt2-stdout",
+        "interrupt2-stderr",
+    ];
+    let planted = [
         "two-prompt",
         "two-stderr",
         "two-tool-input",
@@ -703,11 +783,8 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
         "dead-prompt",
         "dead-stderr",
         "dead-failure",
-        "interrupt-text",
-        "interrupt1-stderr",
-        "interrupt2-stdout",
-        "interrupt2-stderr",
-    ] {
+    ];
+    for planted in planted.into_iter().chain(interrupt_words) {
         assert!(
             stored.contains(&canary(planted)),
             "the domain store does not hold {}",
@@ -837,10 +914,7 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
         .collect();
     assert_eq!(outcomes, [("queue", "captured"), ("broken", "failed")]);
     assert!(views[0]["payload"]["bytes"].as_u64().is_some_and(|n| n > 0));
-    assert_eq!(
-        views[0]["payload"]["command"][0],
-        sandbox.workspace.at("view-ok.sh").display().to_string()
-    );
+    assert_eq!(views[0]["payload"]["command"][0], fake_view());
     for view in &views {
         assert!(view["payload"].get("detail").is_none(), "{view}");
     }
@@ -863,19 +937,8 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
             {"identity": "claude-code:second", "failure_kind": "auth", "detail": ""},
         ])
     );
-    // Each interrupt published its outcome, and no reason.
-    let outcome = |run: &Run| run.of_kind("turn-interrupted")[0]["payload"].clone();
-    let (landed, missed) = (outcome(&delivered), outcome(&failed));
-    assert_eq!(landed["outcome"], "delivered", "{landed}");
-    assert_eq!(landed["delivered"], true, "{landed}");
-    assert_eq!(landed["input_bytes"], redirect.len(), "{landed}");
-    assert_eq!(landed["domain"], DOMAIN, "{landed}");
-    assert_eq!(missed["outcome"], "failed", "{missed}");
-    assert_eq!(missed["reason"], "", "{missed}");
-    assert_eq!(missed["domain"], DOMAIN, "{missed}");
-    // The delivered one reached the sealed conversation: the turn it opened is
-    // the one this journey then released.
-    assert!(sandbox.workspace.at("two-redirected").exists());
+    #[cfg(unix)]
+    interrupts.assert_classified(&sandbox);
 }
 
 /// A graph of one two-party member, `two`, with this `domain` line (or none)
@@ -910,7 +973,7 @@ fn validate_refuses_a_member_it_cannot_hold_to_one_domain() {
     sandbox.profile("open.toml", None, "v", &[("cleared", &[])]);
     sandbox.profile("sealed.toml", Some(DOMAIN), "v", &[("cleared", &[])]);
     sandbox.profile("other.toml", Some(OTHER), "v", &[("cleared", &[])]);
-    command_judge(&sandbox);
+    let scan = command_judge(&sandbox);
     let harness = |profile: &str| {
         format!("      - oneharness_config: ./{profile}\n        label: reviewer\n")
     };
@@ -977,10 +1040,7 @@ fn validate_refuses_a_member_it_cannot_hold_to_one_domain() {
         14,
         Some(DOMAIN),
         "open.toml",
-        &format!(
-            "{}      - command: [./judge.sh]\n        label: scan\n",
-            harness("open.toml")
-        ),
+        &format!("{}{scan}", harness("open.toml")),
     ));
     sandbox.run(&["validate", "./graph.yaml"]).expect_code(0);
 }
@@ -1097,22 +1157,25 @@ fn run_refuses_a_side_it_cannot_seal_before_any_process_starts() {
         "refused",
         &[("cleared", &[("FAKE_HARNESS_ATTEMPT_LOG", &attempt_log)])],
     );
-    // A stand-in for `llmlint` that says so the moment anything starts it.
-    let stand_in = sandbox.script(
-        "llmlint-stand-in.sh",
-        &format!(": > {:?}\nexit 0\n", marker.display().to_string()),
-    );
+    // The compiled `llmlint`, which logs its argv to `marker` the moment
+    // anything starts it.
     sandbox.workspace.graph(&two_party(
         14,
         None,
         "sealed.toml",
         &format!(
             "      - oneharness_config: ./sealed.toml\n        label: reviewer\n      - kind: llmlint\n        bin: {:?}\n        label: lint\n",
-            stand_in.display().to_string()
+            fake_llmlint()
         ),
     ));
     let dir = sandbox.workspace.dir().display().to_string();
-    let run = sandbox.run(&["run", "./graph.yaml", "--task", "do it", "--dir", &dir]);
+    let mut env = sandbox.env();
+    env.push(("FAKE_LLMLINT_ARGV_LOG", marker.display().to_string()));
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let run = sandbox.workspace.run_with(
+        &["run", "./graph.yaml", "--task", "do it", "--dir", &dir],
+        &env,
+    );
     run.expect_code(2);
     for needle in ["\"two\"", DOMAIN, "llmlint side lint"] {
         assert!(run.stderr.contains(needle), "{needle}: {}", run.stderr);
@@ -1155,7 +1218,7 @@ fn sealed_scratch(sandbox: &Sandbox, member: &str, name: &str) -> Option<PathBuf
 fn a_member_sealed_by_set_runs_in_its_inherited_area_and_leaves_no_scratch_when_it_settles() {
     let sandbox = Sandbox::inside();
     sandbox.profile("open.toml", None, "set", &[("cleared", &[])]);
-    command_judge(&sandbox);
+    let scan = command_judge(&sandbox);
     let (entered, release) = (
         sandbox.workspace.at("entered"),
         sandbox.workspace.at("release"),
@@ -1165,23 +1228,26 @@ fn a_member_sealed_by_set_runs_in_its_inherited_area_and_leaves_no_scratch_when_
         entered.display(),
         release.display()
     );
-    sandbox.workspace.graph(concat!(
-        "version: 14\nname: sealed-scope\n",
-        "members:\n",
-        "  two:\n    kind: onejudge\n    base_config: ./base.yaml\n",
-        "    agent:\n      oneharness_config: ./open.toml\n",
-        "    judge:\n",
-        "      - oneharness_config: ./open.toml\n        label: reviewer\n",
-        "      - command: [./judge.sh]\n        label: scan\n",
-        "    mode: auto\n",
-        "  solo:\n    kind: oneharness\n    oneharness_config: ./open.toml\n",
+    sandbox.workspace.graph(&format!(
+        concat!(
+            "version: 14\nname: sealed-scope\n",
+            "members:\n",
+            "  two:\n    kind: onejudge\n    base_config: ./base.yaml\n",
+            "    agent:\n      oneharness_config: ./open.toml\n",
+            "    judge:\n",
+            "      - oneharness_config: ./open.toml\n        label: reviewer\n",
+            "{scan}",
+            "    mode: auto\n",
+            "  solo:\n    kind: oneharness\n    oneharness_config: ./open.toml\n",
+        ),
+        scan = scan,
     ));
     let dir = sandbox.dir();
     let seal_two = format!("members.two.domain={DOMAIN}");
     let seal_solo = format!("members.solo.domain={DOMAIN}");
     let env = sandbox.graph_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &[
             "run",
             "./graph.yaml",
@@ -1224,7 +1290,7 @@ fn a_member_sealed_by_set_runs_in_its_inherited_area_and_leaves_no_scratch_when_
     let composed_judge = judges[1]["command"][0].as_str().expect("an argv string");
     assert_eq!(
         std::fs::canonicalize(composed_judge).expect("the composed judge exists"),
-        std::fs::canonicalize(sandbox.workspace.at("judge.sh")).expect("the judge exists"),
+        std::fs::canonicalize(sandbox.workspace.at(&judge_program())).expect("the judge exists"),
         "{composed}"
     );
     // Nothing a member's scratch holds is under the run's state directory.
@@ -1237,14 +1303,8 @@ fn a_member_sealed_by_set_runs_in_its_inherited_area_and_leaves_no_scratch_when_
     }
 
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = child.finish();
+    output.expect_code(0);
     let live = sandbox.live.as_ref().expect("the opener's area");
     assert!(
         live.path().is_dir(),
@@ -1306,42 +1366,94 @@ fn sealed_single(sandbox: &Sandbox) {
 const STALL: std::time::Duration = std::time::Duration::from_secs(2);
 const SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(7);
 
+/// How long a reaped descendant is watched for a tick it should no longer be
+/// writing: thirty of the double's 50ms ticks, so a survivor has every chance
+/// to say so — what is asserted is an absence.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(1_500);
+
+/// How long may be spent reaching a condemnation with the witness below live.
+const REACH_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// A sealed member that stops producing activity is condemned by the stall
 /// rule, from timing and process probes alone — and what it publishes of its
-/// own death is the rule and the cause.
+/// own death is the rule and the cause — and nothing it started outlives it.
+///
+/// The witness is a **detached** descendant the silent harness leaves behind,
+/// ticking into a file while it lives: no cascade down the chain reaches a
+/// process whose parent has already exited, so only the reap of the member's
+/// sealed scratch — its environment stamp on unix, its job object on Windows —
+/// can stop it. A file that stops growing once the run returns is that tree
+/// gone. An attempt whose witness had not started by the time the rule fired
+/// never reached that state, so it is run again rather than passed.
 #[test]
 fn a_sealed_member_that_goes_silent_is_condemned_by_the_stall_rule() {
-    let sandbox = Sandbox::inside();
-    sealed_single(&sandbox);
-    let dir = sandbox.dir();
-    let mut env = sandbox.graph_env();
-    env.push(("ONEAGENTGRAPH_STALL_TIMEOUT", STALL.as_secs().to_string()));
-    env.push(("ONEAGENTGRAPH_HEARTBEAT_TIMEOUT", "60".to_string()));
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let run = sandbox.workspace.run_with(
-        &[
-            "run",
-            "./graph.yaml",
-            "--task",
-            "fake:hang and never answer",
-            "--dir",
-            &dir,
-        ],
-        &env,
-    );
-    run.expect_code(1);
-    let died = of(&run, "solo", "member-died");
-    assert_eq!(died.len(), 1, "{:?}", run.kinds());
-    assert_eq!(
-        died[0]["payload"],
-        serde_json::json!({
-            "rule": "activity", "cause": "cancelled", "detail": "", "domain": DOMAIN,
-        })
-    );
-    assert_eq!(
-        sandbox.workspace.record()["members"]["solo"],
-        "died (activity)"
-    );
+    let give_up_at = std::time::Instant::now() + REACH_BUDGET;
+    for attempt in 1.. {
+        let sandbox = Sandbox::inside();
+        sealed_single(&sandbox);
+        let ticks = sandbox.workspace.at("descendant.ticks");
+        let dir = sandbox.dir();
+        let mut env = sandbox.graph_env();
+        env.push(("ONEAGENTGRAPH_STALL_TIMEOUT", STALL.as_secs().to_string()));
+        env.push(("ONEAGENTGRAPH_HEARTBEAT_TIMEOUT", "60".to_string()));
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        // Captured to files rather than read from pipes: on Windows the ticker
+        // inherits every inheritable handle its harness holds, this run's
+        // output among them, so a pipe would end only when the ticker did — and
+        // a run read that way would wait out a surviving ticker's own bound and
+        // then find a file that had stopped growing, passing for the wrong
+        // reason.
+        let run = sandbox
+            .workspace
+            .start_with(
+                &[
+                    "run",
+                    "./graph.yaml",
+                    "--task",
+                    &format!("fake:hang fake:spawn-ticker={}", ticks.display()),
+                    "--dir",
+                    &dir,
+                ],
+                &env,
+            )
+            .finish();
+        run.expect_code(1);
+        let died = of(&run, "solo", "member-died");
+        assert_eq!(died.len(), 1, "{:?}", run.kinds());
+        assert_eq!(
+            died[0]["payload"],
+            serde_json::json!({
+                "rule": "activity", "cause": "cancelled", "detail": "", "domain": DOMAIN,
+            })
+        );
+        assert_eq!(
+            sandbox.workspace.record()["members"]["solo"],
+            "died (activity)"
+        );
+
+        let ticked = tick_bytes_written(&ticks);
+        if ticked == 0 {
+            assert!(
+                std::time::Instant::now() < give_up_at,
+                "no descendant was live when the stall rule fired, across {attempt} runs"
+            );
+            continue;
+        }
+        std::thread::sleep(SETTLE);
+        assert_eq!(
+            tick_bytes_written(&ticks),
+            ticked,
+            "attempt {attempt}: the stall rule condemned the sealed member, but its descendant \
+             is still running"
+        );
+        return;
+    }
+}
+
+/// How many bytes of ticks a descendant has written, or zero when it never
+/// wrote: every caller asks only whether the file grew.
+fn tick_bytes_written(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
 }
 
 /// A sealed member that stays active — its harness working, publishing nothing
@@ -1441,7 +1553,7 @@ fn two_sealed_members_share_one_inherited_area(repetition: usize) {
             .map(|(name, value)| (&*Box::leak(name.into_boxed_str()), value)),
     );
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
         &env,
     );
@@ -1457,12 +1569,7 @@ fn two_sealed_members_share_one_inherited_area(repetition: usize) {
         );
     }
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    let run = Run {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    };
+    let run = child.finish();
     if run.code != 0 {
         eprintln!("--- store ---\n{}", sandbox.stored());
     }
@@ -1633,13 +1740,30 @@ fn validate_refuses_a_sealed_member_whose_domain_cannot_be_established() {
     }
 }
 
+/// `text` followed by a code unit no text holds — a byte that is not UTF-8 on
+/// unix, an unpaired surrogate on Windows: what each platform's environment
+/// carries and `std::env::var` cannot read as a string.
+fn not_text(text: &str) -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0xff);
+        std::ffi::OsString::from_vec(bytes)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        wide.push(0xD800);
+        std::ffi::OsString::from_wide(&wide)
+    }
+}
+
 /// A domain override set to bytes that are not text cannot be read as any
 /// domain, so validation refuses rather than reading the process as unsealed.
-#[cfg(unix)]
 #[test]
 fn validate_refuses_a_domain_override_that_is_not_text() {
-    use std::os::unix::ffi::OsStrExt;
-
     let sandbox = Sandbox::new();
     sandbox.profile("open.toml", None, "v", &[("cleared", &[])]);
     let reviewer = "      - oneharness_config: ./open.toml\n        label: reviewer\n";
@@ -1647,15 +1771,13 @@ fn validate_refuses_a_domain_override_that_is_not_text() {
         .workspace
         .graph(&two_party(14, None, "open.toml", reviewer));
     sandbox.run(&["validate", "./graph.yaml"]).expect_code(0);
+    let domain = not_text("acme-");
     let env = sandbox.env();
     let mut env: Vec<(&str, &std::ffi::OsStr)> = env
         .iter()
         .map(|(k, v)| (*k, std::ffi::OsStr::new(v.as_str())))
         .collect();
-    env.push((
-        "ONEHARNESS_DOMAIN",
-        std::ffi::OsStr::from_bytes(b"acme-\xff"),
-    ));
+    env.push(("ONEHARNESS_DOMAIN", &domain));
     let unreadable = sandbox
         .workspace
         .run_with_os(&["validate", "./graph.yaml"], &env);
@@ -1672,18 +1794,12 @@ fn validate_refuses_a_domain_override_that_is_not_text() {
 /// The double's account is a journey's own setting, so one it cannot read as
 /// either account — misspelled, or not text at all — refuses the launch rather
 /// than answering as an account nobody asked for.
-#[cfg(unix)]
 #[test]
 fn the_fake_harness_refuses_an_account_it_cannot_read() {
-    use std::os::unix::ffi::OsStrExt;
-
-    for account in [
-        std::ffi::OsStr::new("api_key"),
-        std::ffi::OsStr::from_bytes(b"api-key\xff"),
-    ] {
+    for account in [std::ffi::OsString::from("api_key"), not_text("api-key")] {
         let launched = std::process::Command::new(fake_harness())
             .args(["-p", "hello"])
-            .env("FAKE_HARNESS_ACCOUNT", account)
+            .env("FAKE_HARNESS_ACCOUNT", &account)
             .stdin(std::process::Stdio::null())
             .output()
             .expect("the double runs");
@@ -1874,15 +1990,17 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
     let sandbox = Sandbox::new();
     sealed_single(&sandbox);
     let dir = sandbox.workspace.dir().display().to_string();
-    let hosted_by = |program: &str| {
+    let hosted_by_with = |program: &str, extra: &[(&'static str, String)]| {
         let mut env = sandbox.env();
         env.push(("ONEAGENTGRAPH_BIN", program.to_string()));
+        env.extend(extra.iter().cloned());
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         sandbox.workspace.run_with(
             &["run", "./graph.yaml", "--task", "do it", "--dir", &dir],
             &env,
         )
     };
+    let hosted_by = |program: &str| hosted_by_with(program, &[]);
 
     // Nothing to start: the member is unstartable, and why is kept in the store.
     let missing = sandbox.workspace.at("no-such-oneagentgraph");
@@ -1899,15 +2017,24 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
 
     // A process that prints and then exits as no member's process does: the
     // member died as its process's exit, and what it printed went to the store.
-    let crashing = sandbox.script(
-        "crashing-host.sh",
-        &format!(
-            "printf '%s\\n' {:?}\nprintf '%s\\n' {:?} >&2\nexit 7\n",
-            canary("host-stdout"),
-            canary("host-stderr"),
-        ),
-    );
-    let ended = hosted_by(&crashing.display().to_string());
+    // The compiled view fixture, steered from its environment because the
+    // argv is the hosting run's `member-host <spec>`.
+    let planted = |what: &str| {
+        sandbox
+            .workspace
+            .write(&format!("{what}.txt"), &canary(what))
+            .display()
+            .to_string()
+    };
+    let crashing = serde_json::json!([
+        "--say-from",
+        planted("host-stdout"),
+        "--complain-from",
+        planted("host-stderr"),
+        "--fail",
+        "7",
+    ]);
+    let ended = hosted_by_with(&fake_view(), &[("FAKE_VIEW_ARGV", crashing.to_string())]);
     ended.expect_code(1);
     let died = &of(&ended, "solo", "member-died")[0]["payload"];
     assert_eq!(
@@ -1921,19 +2048,27 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
     let settled = ended.of_kind("graph-settled");
     assert_eq!(settled.len(), 1, "{:?}", ended.kinds());
     assert_eq!(settled[0]["payload"]["exit_code"], 1);
-    // A process a signal ends: the death names the signal's disposition.
-    let killed = sandbox.script("killed-host.sh", "kill -9 $$\n");
-    let signalled = hosted_by(&killed.display().to_string());
-    signalled.expect_code(1);
-    let died = &of(&signalled, "solo", "member-died")[0]["payload"];
-    assert_eq!(
-        died,
-        &serde_json::json!({
-            "rule": "signalled", "cause": "signaled", "disposition": "signaled",
-            "detail": "", "domain": DOMAIN,
-        })
-    );
-    for run in [&unstarted, &ended, &signalled] {
+    // A process a signal ends: the death names the signal's disposition. POSIX
+    // alone, because a signal is: a Windows process ends with an exit code
+    // whatever ended it, which is the death above.
+    #[cfg(unix)]
+    {
+        let killed = sandbox.script("killed-host.sh", "kill -9 $$\n");
+        let signalled = hosted_by(&killed.display().to_string());
+        signalled.expect_code(1);
+        let died = &of(&signalled, "solo", "member-died")[0]["payload"];
+        assert_eq!(
+            died,
+            &serde_json::json!({
+                "rule": "signalled", "cause": "signaled", "disposition": "signaled",
+                "detail": "", "domain": DOMAIN,
+            })
+        );
+        for surface in [&signalled.stdout, &signalled.stderr] {
+            assert!(!surface.contains(CANARY), "{surface}");
+        }
+    }
+    for run in [&unstarted, &ended] {
         for surface in [&run.stdout, &run.stderr] {
             assert!(!surface.contains(CANARY), "{surface}");
         }
@@ -2124,6 +2259,7 @@ fn a_continuing_run_starts_a_sealed_conversation_fresh() {
 /// An interrupt of a sealed member whose run is not there to answer — a
 /// scheduled member between firings — is the fact it is: exit 3, outcome
 /// `no-turn`, and nothing waited on.
+#[cfg(unix)]
 #[test]
 fn an_interrupt_of_a_sealed_member_between_firings_answers_no_turn() {
     let sandbox = Sandbox::inside();
@@ -2141,7 +2277,7 @@ fn an_interrupt_of_a_sealed_member_between_firings_answers_no_turn() {
     let dir = sandbox.dir();
     let env = sandbox.graph_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &[
             "run",
             "./graph.yaml",
@@ -2191,8 +2327,8 @@ fn an_interrupt_of_a_sealed_member_between_firings_answers_no_turn() {
     assert_eq!(fired.len(), 1, "{fired:?}");
     assert_eq!(fired[0]["payload"], serde_json::json!({"domain": DOMAIN}));
     sandbox.run(&["cancel", &run_id]).expect_code(0);
-    let output = child.wait_with_output().expect("the run finishes");
-    assert!(output.status.code().is_some());
+    let output = child.finish();
+    assert_ne!(output.code, -1, "the run ended by signal");
 }
 
 /// A sealed chain that steps past a refusing candidate to one that runs says
@@ -2244,10 +2380,7 @@ fn a_sealed_chain_that_falls_through_names_the_candidate_it_stepped_past() {
 
 /// One sealed single-sided member whose turn is held open, and the run id an
 /// interrupt names it by.
-fn held_single(
-    sandbox: &Sandbox,
-    extra: &[(&'static str, String)],
-) -> (std::process::Child, String, PathBuf) {
+fn held_single(sandbox: &Sandbox, extra: &[(&'static str, String)]) -> (Running, String, PathBuf) {
     sealed_single(sandbox);
     let (entered, release) = (
         sandbox.workspace.at("entered"),
@@ -2262,7 +2395,7 @@ fn held_single(
     let mut env = sandbox.graph_env();
     env.extend(extra.iter().cloned());
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
         &env,
     );
@@ -2277,6 +2410,7 @@ fn held_single(
 /// A redirection oneharness will not take is refused like any other bad
 /// argument — exit 2 — and a sealed member's `turn-interrupted` says so as the
 /// outcome `invalid`, with what oneharness said about it kept in the domain.
+#[cfg(unix)]
 #[test]
 fn a_redirection_a_sealed_turn_will_not_take_is_published_as_invalid() {
     let sandbox = Sandbox::inside();
@@ -2308,8 +2442,8 @@ fn a_redirection_a_sealed_turn_will_not_take_is_published_as_invalid() {
         assert!(!surface.contains(CANARY), "{surface}");
     }
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    assert_eq!(output.status.code(), Some(0));
+    let output = child.finish();
+    output.expect_code(0);
     assert!(sandbox.stored().contains(&canary("refused-input")));
     assert!(!sandbox.state_text().contains(CANARY));
 }
@@ -2317,6 +2451,7 @@ fn a_redirection_a_sealed_turn_will_not_take_is_published_as_invalid() {
 /// A note offered to a sealed conversation's live turn reaches it, and the
 /// member publishes what became of it as a classification: that it was
 /// accepted and how, and no reason.
+#[cfg(unix)]
 #[test]
 fn a_note_to_a_sealed_conversation_is_published_as_its_classification() {
     use oneagentgraph::control::{self, Addressee, Note, NoteDelivery};
@@ -2340,7 +2475,7 @@ fn a_note_to_a_sealed_conversation_is_published_as_its_classification() {
     );
     let env = sandbox.graph_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
         &env,
     );
@@ -2376,12 +2511,7 @@ fn a_note_to_a_sealed_conversation_is_published_as_its_classification() {
         matches!(delivery, NoteDelivery::Accepted(_)),
         "the note was not accepted: {delivery:?}"
     );
-    let output = child.wait_with_output().expect("the run finishes");
-    let run = Run {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    };
+    let run = child.finish();
     let noted: Vec<Value> = of(&run, "two", "turn-interrupted");
     assert_eq!(noted.len(), 1, "{:?}", run.kinds());
     let payload = &noted[0]["payload"];
@@ -2426,7 +2556,7 @@ fn a_paced_sealed_conversation_inside_its_domain_is_reset_by_its_reset_on() {
     env.push(("ONEAGENTGRAPH_HEARTBEAT_TIMEOUT", "8".to_string()));
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     // The supervisor asks for another turn, so the conversation is held.
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &[
             "run",
             "./graph.yaml",
@@ -2456,8 +2586,8 @@ fn a_paced_sealed_conversation_inside_its_domain_is_reset_by_its_reset_on() {
         .expect("the run recorded its id")
         .to_string();
     sandbox.run(&["cancel", &run_id]).expect_code(0);
-    let output = child.wait_with_output().expect("the run finishes");
-    assert!(output.status.code().is_some());
+    let output = child.finish();
+    assert_ne!(output.code, -1, "the run ended by signal");
     assert!(!sandbox.state_text().contains(CANARY));
     live.close().expect("the opener closes its area");
 }
@@ -2473,12 +2603,7 @@ fn a_sealed_member_asked_to_finish_keeps_its_report_as_its_outward_shape() {
         .run(&["cancel", &run_id, "--mode", "finish"])
         .expect_code(0);
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    let run = Run {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    };
+    let run = child.finish();
     run.expect_code(1);
     let died = &of(&run, "solo", "member-died")[0]["payload"];
     assert_eq!(
@@ -2505,6 +2630,7 @@ fn a_sealed_member_asked_to_finish_keeps_its_report_as_its_outward_shape() {
 /// An interrupt from a process that cannot find the member's domain declared —
 /// so has nowhere inside the domain to put the redirection — fails as a
 /// classification, files nothing, and writes the redirection's words nowhere.
+#[cfg(unix)]
 #[test]
 fn an_interrupt_that_cannot_store_its_redirection_fails_and_writes_it_nowhere() {
     let sandbox = Sandbox::inside();
@@ -2526,8 +2652,8 @@ fn an_interrupt_that_cannot_store_its_redirection_fails_and_writes_it_nowhere() 
         assert!(!surface.contains(CANARY), "{surface}");
     }
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    assert_eq!(output.status.code(), Some(0));
+    let output = child.finish();
+    output.expect_code(0);
     // Never delivered, and never stored: the turn ran on as it was.
     assert!(!sandbox.stored().contains(&redirect));
     assert!(!sandbox.state_text().contains(CANARY));
@@ -2635,6 +2761,7 @@ fn a_sealed_judge_only_run_that_fails_or_cannot_judge_withholds_its_words() {
 /// A note offered to a sealed conversation and withdrawn before any turn
 /// takes it is published as its classification: which offer it was and why it
 /// went, in one word.
+#[cfg(unix)]
 #[test]
 fn a_note_withdrawn_from_a_sealed_conversation_is_published_as_its_classification() {
     use oneagentgraph::control::{self, Addressee, Note, NoteOffered};
@@ -2658,7 +2785,7 @@ fn a_note_withdrawn_from_a_sealed_conversation_is_published_as_its_classificatio
     );
     let env = sandbox.graph_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
         &env,
     );
@@ -2698,12 +2825,7 @@ fn a_note_withdrawn_from_a_sealed_conversation_is_published_as_its_classificatio
         .withdraw()
         .expect("a note no turn had taken was not taken back");
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    let run = Run {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    };
+    let run = child.finish();
     run.expect_code(0);
     let withdrawn = of(&run, "two", "note-withdrawn");
     assert_eq!(withdrawn.len(), 1, "{:?}", run.kinds());
@@ -2749,7 +2871,7 @@ fn a_scheduled_note_of_a_sealed_conversation_fires_as_its_classification() {
     );
     let env = inherited_env(&sandbox, &live);
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
         &env,
     );
@@ -2759,19 +2881,15 @@ fn a_scheduled_note_of_a_sealed_conversation_fires_as_its_classification() {
             .any(|event| is(event, "two", "cron-fired"))
     });
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    assert_eq!(output.status.code(), Some(0));
+    let output = child.finish();
+    output.expect_code(0);
     let fired = journal(&sandbox)
         .into_iter()
         .find(|event| is(event, "two", "cron-fired"))
         .expect("a firing");
     assert_eq!(fired["payload"]["scheduled_note"], "report", "{fired}");
     assert_eq!(fired["payload"]["domain"], DOMAIN, "{fired}");
-    for surface in [
-        &String::from_utf8_lossy(&output.stdout).into_owned(),
-        &String::from_utf8_lossy(&output.stderr).into_owned(),
-        &sandbox.state_text(),
-    ] {
+    for surface in [&output.stdout, &output.stderr, &sandbox.state_text()] {
         assert!(!surface.contains(CANARY), "{surface}");
     }
     live.close().expect("the opener closes its area");

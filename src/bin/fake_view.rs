@@ -16,10 +16,21 @@
 //! | argument | what this process does |
 //! | --- | --- |
 //! | `--say TEXT` | print `TEXT` and a newline on standard output |
+//! | `--say-from PATH` | print the text of the file at `PATH` and a newline on standard output |
 //! | `--bulk N` | print `N` bytes of view rows on standard output |
 //! | `--complain TEXT` | print `TEXT` and a newline on standard error |
+//! | `--complain-from PATH` | print the text of the file at `PATH` and a newline on standard error |
 //! | `--fail CODE` | exit `CODE` rather than `0` |
 //! | `--hang` | never finish, so the caller's own bound is what ends this |
+//!
+//! The `-from` spellings keep the words off the argv, for a journey whose
+//! argv is itself published — a sealed member's view keeps its declared
+//! command on its outward event, so a planted string there would be a leak the
+//! journey put there itself.
+//!
+//! `FAKE_VIEW_ARGV`, a JSON array of strings, is steered from in place of the
+//! argv, for a program started by something that chooses the argv itself — a
+//! hosted member's process is started as `<bin> member-host <spec>`.
 //!
 //! Keep it deterministic and dependency-free: it is spawned as a subprocess, once
 //! per view per turn.
@@ -41,8 +52,29 @@ fn refuse(why: &str) -> ! {
     std::process::exit(2);
 }
 
+/// The text of the file a `-from` flag names, without its final newline — the
+/// line is ended by the print, as `--say`'s is.
+fn read_text(path: &str) -> String {
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|error| refuse(&format!("cannot read {path:?}: {error}")))
+        .trim_end_matches(['\r', '\n'])
+        .to_string()
+}
+
+fn steering() -> Vec<String> {
+    match std::env::var("FAKE_VIEW_ARGV") {
+        Ok(json) => serde_json::from_str(&json).unwrap_or_else(|error| {
+            refuse(&format!(
+                "FAKE_VIEW_ARGV must be a JSON array of strings: {error}"
+            ))
+        }),
+        Err(std::env::VarError::NotPresent) => std::env::args().skip(1).collect(),
+        Err(std::env::VarError::NotUnicode(_)) => refuse("FAKE_VIEW_ARGV is not text"),
+    }
+}
+
 fn main() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let argv = steering();
     let mut exit = 0;
     let mut hang = false;
     let mut at = 0;
@@ -92,8 +124,16 @@ fn main() {
                 }
                 at += 2;
             }
+            "--say-from" => {
+                println!("{}", read_text(value(at)));
+                at += 2;
+            }
             "--complain" => {
                 eprintln!("{}", value(at));
+                at += 2;
+            }
+            "--complain-from" => {
+                eprintln!("{}", read_text(value(at)));
                 at += 2;
             }
             "--fail" => {

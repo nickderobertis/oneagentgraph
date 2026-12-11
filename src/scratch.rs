@@ -294,12 +294,18 @@ impl Group {
     /// created. A member launched outside its group is one a cancel cannot
     /// reach, so this refuses rather than proceeding ungrouped.
     pub fn open(scratch: &Path) -> Result<Self, Error> {
+        // What every process of the group is stamped with: a sealed member's
+        // scratch is inside its domain's live area, and that is the directory
+        // its processes answer for. The platform's group is opened under the
+        // same directory, because it is the one [`work`] and [`reap`] look a
+        // group up by: on Windows the group is a job named after it, and one
+        // named after the state directory instead left a sealed member's tree
+        // where neither could find it — its stall never condemned and its
+        // leftovers never reaped.
+        let stamp = crate::sealed::stamp(scratch);
         Ok(Self {
-            // What every process of the group is stamped with: a sealed
-            // member's scratch is inside its domain's live area, and that is
-            // the directory its processes answer for.
-            scratch: crate::sealed::stamp(scratch),
-            inner: platform::Group::open(scratch)?,
+            inner: platform::Group::open(&stamp)?,
+            scratch: stamp,
         })
     }
 
@@ -2782,8 +2788,8 @@ pub(crate) fn reap_after_cancel(scratch: &Path) -> usize {
 fn reap_with(scratch: &Path, asked: Ask) -> usize {
     // A sealed member's processes are stamped with its scratch inside the
     // domain's live area, so that is the stamp they are found by.
-    let stamp = crate::sealed::stamp(scratch).display().to_string();
-    let owned = stamped_for(&stamp);
+    let stamp = crate::sealed::stamp(scratch);
+    let owned = stamped_for(&stamp.display().to_string());
     let own = own_identity();
     let targets: Vec<_> = owned
         .into_iter()
@@ -2795,7 +2801,7 @@ fn reap_with(scratch: &Path, asked: Ask) -> usize {
     if targets.is_empty() {
         return 0;
     }
-    platform::terminate(scratch, &targets, asked)
+    platform::terminate(&stamp, &targets, asked)
 }
 
 #[cfg(test)]

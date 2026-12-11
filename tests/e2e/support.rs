@@ -210,36 +210,34 @@ impl Workspace {
     /// When the process has not exited inside [`BOUNDED_RUN`], naming `args`,
     /// having killed it.
     pub fn run_bounded(&self, args: &[&str]) -> Run {
+        self.start_with(args, &[]).finish()
+    }
+
+    /// Start the binary as [`spawn_with`](Workspace::spawn_with) does, for a
+    /// journey that acts while it runs, captured to files and bounded as
+    /// [`run_bounded`](Workspace::run_bounded) is — and killed if the journey
+    /// ends without finishing it.
+    ///
+    /// The kill is what keeps a failing journey a failure rather than a hang on
+    /// Windows. There a child inherits every inheritable handle its parent
+    /// holds, the test process's own output handles among them, so a run a
+    /// panicking journey merely dropped — still waiting on a release the journey
+    /// never wrote — would hold the test runner's pipes open, and the runner
+    /// would wait on it until the job was cancelled.
+    pub fn start_with(&self, args: &[&str], env: &[(&str, &str)]) -> Running {
         let capture = || tempfile::tempfile().expect("a capture file");
-        let (mut stdout, mut stderr) = (capture(), capture());
-        let mut child = self
-            .command(args, &[])
+        let (stdout, stderr) = (capture(), capture());
+        let child = self
+            .command(args, env)
             .stdout(stdout.try_clone().expect("a capture handle"))
             .stderr(stderr.try_clone().expect("a capture handle"))
             .spawn()
             .expect("the binary starts");
-        let deadline = std::time::Instant::now() + BOUNDED_RUN;
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("waitable") {
-                break status;
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("`oneagentgraph {args:?}` did not exit within {BOUNDED_RUN:?}");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
-        let read = |file: &mut std::fs::File| {
-            file.seek(std::io::SeekFrom::Start(0)).expect("rewound");
-            let mut text = Vec::new();
-            file.read_to_end(&mut text).expect("the capture reads");
-            String::from_utf8_lossy(&text).into_owned()
-        };
-        Run {
-            code: status.code().unwrap_or(-1),
-            stdout: read(&mut stdout),
-            stderr: read(&mut stderr),
+        Running {
+            child,
+            stdout,
+            stderr,
+            args: format!("{args:?}"),
         }
     }
 
@@ -920,6 +918,62 @@ pub fn until(what: &str, condition: impl Fn() -> bool) {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     panic!("timed out waiting for {what}");
+}
+
+/// A run of the binary [`Workspace::start_with`] started, which is ended
+/// rather than leaked however the journey that started it ends.
+pub struct Running {
+    child: std::process::Child,
+    stdout: std::fs::File,
+    stderr: std::fs::File,
+    args: String,
+}
+
+impl Running {
+    /// Wait for the run to exit, for at most [`BOUNDED_RUN`], and read what it
+    /// wrote.
+    ///
+    /// # Panics
+    ///
+    /// When the process has not exited inside [`BOUNDED_RUN`], naming its
+    /// arguments; dropping it then kills it.
+    pub fn finish(mut self) -> Run {
+        let deadline = std::time::Instant::now() + BOUNDED_RUN;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("waitable") {
+                break status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "`oneagentgraph {}` did not exit within {BOUNDED_RUN:?}",
+                self.args
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let read = |file: &mut std::fs::File| {
+            file.seek(std::io::SeekFrom::Start(0)).expect("rewound");
+            let mut text = Vec::new();
+            file.read_to_end(&mut text).expect("the capture reads");
+            String::from_utf8_lossy(&text).into_owned()
+        };
+        Run {
+            code: status.code().unwrap_or(-1),
+            stdout: read(&mut self.stdout),
+            stderr: read(&mut self.stderr),
+        }
+    }
+}
+
+impl Drop for Running {
+    /// Kill a run nobody finished — a journey that panicked, or one that ran
+    /// past [`Running::finish`]'s bound — and reap it. A run that already
+    /// exited is left as it is.
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
 }
 
 /// How long [`Workspace::run_bounded`] waits, matching [`until`]'s patience.

@@ -1132,7 +1132,12 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
         }
     }
     if let Some(path) = sentinel_path(prompt, "hold") {
-        while !path.exists() && !stopped() {
+        // Bounded for the reason `park` is, past every wait a journey makes: a
+        // hold nothing released is a journey failing, and on Windows a double
+        // still holding keeps the inherited output handles of the suite's own
+        // test process open, so nextest would wait on it for the whole job.
+        let deadline = std::time::Instant::now() + HOLD_FOR;
+        while !path.exists() && !stopped() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
@@ -1623,6 +1628,16 @@ const TICK_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 /// the run that started it had gone.
 const PARK_FOR: std::time::Duration = std::time::Duration::from_secs(180);
 
+/// How long a held or hanging turn waits before giving up.
+///
+/// Past every wait a journey makes — its `until` and its bounded runs give up
+/// at 240 seconds — so a turn reaching it is one whose journey has already
+/// failed. Bounded rather than endless because on Windows a child inherits
+/// every inheritable handle its parent holds: a double left waiting forever
+/// keeps the suite's own output handles open, and nextest, reading them to
+/// their end, would wait on it until the CI job was cancelled.
+const HOLD_FOR: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// How long it keeps doing so before giving up and exiting.
 ///
 /// Bounded rather than endless, and far longer than any journey looks for: a
@@ -1689,6 +1704,7 @@ fn spawn_ticker(path: &std::path::Path) {
         eprintln!("fake-harness: cannot find this binary to launch a ticker from");
         return;
     };
+    let_go_of_streams();
     let _ = std::process::Command::new(own)
         .arg("-p")
         .arg(format!("{MARK}hang {MARK}tick={}", path.display()))
@@ -1697,6 +1713,44 @@ fn spawn_ticker(path: &std::path::Path) {
         .stderr(std::process::Stdio::null())
         .spawn();
 }
+
+/// Make this process's own stdin, stdout and stderr uninheritable, so the
+/// ticker spawned next holds none of them.
+///
+/// On unix `Stdio::null()` already guarantees that: the ticker's standard
+/// streams are replaced and every other descriptor std opens is close-on-exec.
+/// On Windows it does not — `CreateProcess` hands a child *every* inheritable
+/// handle its parent holds, and the handles this process was started with are
+/// inheritable, so the ticker would keep this turn's stdout pipe open after the
+/// turn ends, and the reader of that pipe would wait for the ticker rather than
+/// the turn. Which is the different failure [`spawn_ticker`] says the ticker
+/// must not be.
+#[cfg(windows)]
+fn let_go_of_streams() {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    for handle in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        if handle.is_null() {
+            continue;
+        }
+        // SAFETY: `handle` is this process's own standard handle, live for the
+        // whole process; only its inherit flag changes.
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            eprintln!(
+                "fake-harness: could not make a standard handle uninheritable: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+}
+
+/// Unix needs nothing: see the Windows definition.
+#[cfg(not(windows))]
+fn let_go_of_streams() {}
 
 /// Never answer, and — when a journey asked for it — leave a tick behind for as
 /// long as this process is alive.
@@ -1714,9 +1768,11 @@ fn spawn_ticker(path: &std::path::Path) {
 /// tick's bound — ends the process from here.
 fn hang(tick: Option<&std::path::Path>) -> ! {
     let Some(tick) = tick else {
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(3600));
-        }
+        // Bounded for the reason [`HOLD_FOR`] is: a hang nothing ended is a
+        // journey failing, and one left running forever would hold its suite.
+        std::thread::sleep(HOLD_FOR);
+        eprintln!("fake-harness: a hanging turn outlived its bound, so nothing ever ended it");
+        std::process::exit(1)
     };
     let deadline = std::time::Instant::now() + TICK_FOR;
     while std::time::Instant::now() < deadline {
