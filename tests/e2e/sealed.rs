@@ -32,8 +32,8 @@ use oneharness_core::io::confidentiality::{Domain, LiveArea};
 use serde_json::Value;
 
 use crate::support::{
-    fake_harness, fake_llmlint, fake_provider, fake_view, session_store, until, Run, Workspace,
-    BASE,
+    fake_harness, fake_llmlint, fake_provider, fake_view, session_store, until, Run, Running,
+    Workspace, BASE,
 };
 #[cfg(unix)]
 use crate::support::{make_executable, oneharness_bin};
@@ -674,7 +674,7 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let child = sandbox
         .workspace
-        .spawn_with(&["run", "./graph.yaml", "--dir", &dir], &env);
+        .start_with(&["run", "./graph.yaml", "--dir", &dir], &env);
 
     // Sealed members of one domain run one at a time, in wave order: the
     // refused chain first, then the single-sided member, then the conversation.
@@ -709,12 +709,7 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
     #[cfg(not(unix))]
     std::fs::write(sandbox.workspace.at("two-first-release"), "go").expect("release");
 
-    let output = child.wait_with_output().expect("the run finishes");
-    let run = Run {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    };
+    let run = child.finish();
     let stored = sandbox.stored();
     if run.code != 1 {
         eprintln!("--- store ---\n{stored}");
@@ -1252,7 +1247,7 @@ fn a_member_sealed_by_set_runs_in_its_inherited_area_and_leaves_no_scratch_when_
     let seal_solo = format!("members.solo.domain={DOMAIN}");
     let env = sandbox.graph_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &[
             "run",
             "./graph.yaml",
@@ -1308,14 +1303,8 @@ fn a_member_sealed_by_set_runs_in_its_inherited_area_and_leaves_no_scratch_when_
     }
 
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = child.finish();
+    output.expect_code(0);
     let live = sandbox.live.as_ref().expect("the opener's area");
     assert!(
         live.path().is_dir(),
@@ -1408,17 +1397,26 @@ fn a_sealed_member_that_goes_silent_is_condemned_by_the_stall_rule() {
         env.push(("ONEAGENTGRAPH_STALL_TIMEOUT", STALL.as_secs().to_string()));
         env.push(("ONEAGENTGRAPH_HEARTBEAT_TIMEOUT", "60".to_string()));
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let run = sandbox.workspace.run_with(
-            &[
-                "run",
-                "./graph.yaml",
-                "--task",
-                &format!("fake:hang fake:spawn-ticker={}", ticks.display()),
-                "--dir",
-                &dir,
-            ],
-            &env,
-        );
+        // Captured to files rather than read from pipes: on Windows the ticker
+        // inherits every inheritable handle its harness holds, this run's
+        // output among them, so a pipe would end only when the ticker did — and
+        // a run read that way would wait out a surviving ticker's own bound and
+        // then find a file that had stopped growing, passing for the wrong
+        // reason.
+        let run = sandbox
+            .workspace
+            .start_with(
+                &[
+                    "run",
+                    "./graph.yaml",
+                    "--task",
+                    &format!("fake:hang fake:spawn-ticker={}", ticks.display()),
+                    "--dir",
+                    &dir,
+                ],
+                &env,
+            )
+            .finish();
         run.expect_code(1);
         let died = of(&run, "solo", "member-died");
         assert_eq!(died.len(), 1, "{:?}", run.kinds());
@@ -1555,7 +1553,7 @@ fn two_sealed_members_share_one_inherited_area(repetition: usize) {
             .map(|(name, value)| (&*Box::leak(name.into_boxed_str()), value)),
     );
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
         &env,
     );
@@ -1571,12 +1569,7 @@ fn two_sealed_members_share_one_inherited_area(repetition: usize) {
         );
     }
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    let run = Run {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    };
+    let run = child.finish();
     if run.code != 0 {
         eprintln!("--- store ---\n{}", sandbox.stored());
     }
@@ -2284,7 +2277,7 @@ fn an_interrupt_of_a_sealed_member_between_firings_answers_no_turn() {
     let dir = sandbox.dir();
     let env = sandbox.graph_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &[
             "run",
             "./graph.yaml",
@@ -2334,8 +2327,8 @@ fn an_interrupt_of_a_sealed_member_between_firings_answers_no_turn() {
     assert_eq!(fired.len(), 1, "{fired:?}");
     assert_eq!(fired[0]["payload"], serde_json::json!({"domain": DOMAIN}));
     sandbox.run(&["cancel", &run_id]).expect_code(0);
-    let output = child.wait_with_output().expect("the run finishes");
-    assert!(output.status.code().is_some());
+    let output = child.finish();
+    assert_ne!(output.code, -1, "the run ended by signal");
 }
 
 /// A sealed chain that steps past a refusing candidate to one that runs says
@@ -2387,10 +2380,7 @@ fn a_sealed_chain_that_falls_through_names_the_candidate_it_stepped_past() {
 
 /// One sealed single-sided member whose turn is held open, and the run id an
 /// interrupt names it by.
-fn held_single(
-    sandbox: &Sandbox,
-    extra: &[(&'static str, String)],
-) -> (std::process::Child, String, PathBuf) {
+fn held_single(sandbox: &Sandbox, extra: &[(&'static str, String)]) -> (Running, String, PathBuf) {
     sealed_single(sandbox);
     let (entered, release) = (
         sandbox.workspace.at("entered"),
@@ -2405,7 +2395,7 @@ fn held_single(
     let mut env = sandbox.graph_env();
     env.extend(extra.iter().cloned());
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
         &env,
     );
@@ -2452,8 +2442,8 @@ fn a_redirection_a_sealed_turn_will_not_take_is_published_as_invalid() {
         assert!(!surface.contains(CANARY), "{surface}");
     }
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    assert_eq!(output.status.code(), Some(0));
+    let output = child.finish();
+    output.expect_code(0);
     assert!(sandbox.stored().contains(&canary("refused-input")));
     assert!(!sandbox.state_text().contains(CANARY));
 }
@@ -2485,7 +2475,7 @@ fn a_note_to_a_sealed_conversation_is_published_as_its_classification() {
     );
     let env = sandbox.graph_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
         &env,
     );
@@ -2521,12 +2511,7 @@ fn a_note_to_a_sealed_conversation_is_published_as_its_classification() {
         matches!(delivery, NoteDelivery::Accepted(_)),
         "the note was not accepted: {delivery:?}"
     );
-    let output = child.wait_with_output().expect("the run finishes");
-    let run = Run {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    };
+    let run = child.finish();
     let noted: Vec<Value> = of(&run, "two", "turn-interrupted");
     assert_eq!(noted.len(), 1, "{:?}", run.kinds());
     let payload = &noted[0]["payload"];
@@ -2571,7 +2556,7 @@ fn a_paced_sealed_conversation_inside_its_domain_is_reset_by_its_reset_on() {
     env.push(("ONEAGENTGRAPH_HEARTBEAT_TIMEOUT", "8".to_string()));
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     // The supervisor asks for another turn, so the conversation is held.
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &[
             "run",
             "./graph.yaml",
@@ -2601,8 +2586,8 @@ fn a_paced_sealed_conversation_inside_its_domain_is_reset_by_its_reset_on() {
         .expect("the run recorded its id")
         .to_string();
     sandbox.run(&["cancel", &run_id]).expect_code(0);
-    let output = child.wait_with_output().expect("the run finishes");
-    assert!(output.status.code().is_some());
+    let output = child.finish();
+    assert_ne!(output.code, -1, "the run ended by signal");
     assert!(!sandbox.state_text().contains(CANARY));
     live.close().expect("the opener closes its area");
 }
@@ -2618,12 +2603,7 @@ fn a_sealed_member_asked_to_finish_keeps_its_report_as_its_outward_shape() {
         .run(&["cancel", &run_id, "--mode", "finish"])
         .expect_code(0);
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    let run = Run {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    };
+    let run = child.finish();
     run.expect_code(1);
     let died = &of(&run, "solo", "member-died")[0]["payload"];
     assert_eq!(
@@ -2672,8 +2652,8 @@ fn an_interrupt_that_cannot_store_its_redirection_fails_and_writes_it_nowhere() 
         assert!(!surface.contains(CANARY), "{surface}");
     }
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    assert_eq!(output.status.code(), Some(0));
+    let output = child.finish();
+    output.expect_code(0);
     // Never delivered, and never stored: the turn ran on as it was.
     assert!(!sandbox.stored().contains(&redirect));
     assert!(!sandbox.state_text().contains(CANARY));
@@ -2805,7 +2785,7 @@ fn a_note_withdrawn_from_a_sealed_conversation_is_published_as_its_classificatio
     );
     let env = sandbox.graph_env();
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
         &env,
     );
@@ -2845,12 +2825,7 @@ fn a_note_withdrawn_from_a_sealed_conversation_is_published_as_its_classificatio
         .withdraw()
         .expect("a note no turn had taken was not taken back");
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    let run = Run {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    };
+    let run = child.finish();
     run.expect_code(0);
     let withdrawn = of(&run, "two", "note-withdrawn");
     assert_eq!(withdrawn.len(), 1, "{:?}", run.kinds());
@@ -2896,7 +2871,7 @@ fn a_scheduled_note_of_a_sealed_conversation_fires_as_its_classification() {
     );
     let env = inherited_env(&sandbox, &live);
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let child = sandbox.workspace.spawn_with(
+    let child = sandbox.workspace.start_with(
         &["run", "./graph.yaml", "--task", &task, "--dir", &dir],
         &env,
     );
@@ -2906,19 +2881,15 @@ fn a_scheduled_note_of_a_sealed_conversation_fires_as_its_classification() {
             .any(|event| is(event, "two", "cron-fired"))
     });
     std::fs::write(&release, "go").expect("release");
-    let output = child.wait_with_output().expect("the run finishes");
-    assert_eq!(output.status.code(), Some(0));
+    let output = child.finish();
+    output.expect_code(0);
     let fired = journal(&sandbox)
         .into_iter()
         .find(|event| is(event, "two", "cron-fired"))
         .expect("a firing");
     assert_eq!(fired["payload"]["scheduled_note"], "report", "{fired}");
     assert_eq!(fired["payload"]["domain"], DOMAIN, "{fired}");
-    for surface in [
-        &String::from_utf8_lossy(&output.stdout).into_owned(),
-        &String::from_utf8_lossy(&output.stderr).into_owned(),
-        &sandbox.state_text(),
-    ] {
+    for surface in [&output.stdout, &output.stderr, &sandbox.state_text()] {
         assert!(!surface.contains(CANARY), "{surface}");
     }
     live.close().expect("the opener closes its area");
