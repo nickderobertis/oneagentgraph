@@ -221,6 +221,18 @@ fn with_control(mut request: RunRequest, launch: &HarnessLaunch, scratch: &Path)
         refused(reason);
         return request;
     }
+    // Asked of oneharness up front rather than learned from the turn's refusal:
+    // a sealed run reports every error but a usage refusal as one opaque
+    // domain failure, so on a platform with no control socket (Windows) the
+    // ladder in `run` could not tell this refusal from a real failure, and a
+    // sealed member would die unstartable instead of running uncontrolled. The
+    // reason recorded is oneharness's own, the one an unsealed turn's ladder
+    // records. Windows runs `tests/e2e/sealed.rs` through this arm, and
+    // `tests/e2e/interrupt.rs` reads that reason back from `interrupt`.
+    if !oneharness_core::io::control::supported() {
+        refused(oneharness_core::errors::OneharnessError::ControlPlatform.to_string());
+        return request;
+    }
     let Some(store) = oneharness_core::io::session::resolve_dir(None) else {
         refused(
             "no session store directory could be resolved, so a controllable turn would have no \
