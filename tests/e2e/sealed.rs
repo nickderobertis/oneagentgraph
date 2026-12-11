@@ -525,9 +525,11 @@ fn sweep_graph(sandbox: &Sandbox) {
         view_fail = view("view-fail-stdout", "view-fail-stderr"),
         // Held rather than parked: a judge's prompt embeds the transcript, so
         // every sentinel here reaches each judge too, and a hold whose file
-        // exists by then holds nobody.
+        // exists by then holds nobody. It narrates, as a real harness's turn
+        // does, which is where a conversation's published word count comes
+        // from where no interrupt opens a narrating turn of its own.
         two_task = format!(
-            "{} fake:entered={} fake:hold={}",
+            "{} fake:narrate fake:entered={} fake:hold={}",
             canary("two-prompt"),
             sandbox.workspace.at("two-parked").display(),
             sandbox.workspace.at("two-first-release").display()
@@ -724,13 +726,10 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
     // this process's own streams, not either interrupt's output, not one file
     // under the run's state directory.
     let state = sandbox.state_text();
-    let mut surfaces = vec![
-        ("the run's stdout", &run.stdout),
-        ("the run's stderr", &run.stderr),
-        ("the run's state directory", &state),
-    ];
+    #[cfg(not(unix))]
+    let interrupted: [(&str, &String); 0] = [];
     #[cfg(unix)]
-    surfaces.extend([
+    let interrupted = [
         (
             "the delivered interrupt's stdout",
             &interrupts.delivered.stdout,
@@ -741,8 +740,13 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
         ),
         ("the failed interrupt's stdout", &interrupts.failed.stdout),
         ("the failed interrupt's stderr", &interrupts.failed.stderr),
-    ]);
-    for (surface, text) in surfaces {
+    ];
+    let surfaces = [
+        ("the run's stdout", &run.stdout),
+        ("the run's stderr", &run.stderr),
+        ("the run's state directory", &state),
+    ];
+    for (surface, text) in surfaces.into_iter().chain(interrupted) {
         if let Some(at) = text.find(CANARY) {
             let from = text[..at].rfind('\n').map_or(0, |line| line + 1);
             let to = text[at..].find('\n').map_or(text.len(), |end| at + end);
@@ -751,7 +755,16 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
     }
 
     // Every canary reads back from the domain store with the domain's key.
-    let mut planted = vec![
+    #[cfg(not(unix))]
+    let interrupt_words: [&str; 0] = [];
+    #[cfg(unix)]
+    let interrupt_words = [
+        "interrupt-text",
+        "interrupt1-stderr",
+        "interrupt2-stdout",
+        "interrupt2-stderr",
+    ];
+    let planted = [
         "two-prompt",
         "two-stderr",
         "two-tool-input",
@@ -776,14 +789,7 @@ fn no_sealed_content_leaves_its_domain_and_all_of_it_reads_back_from_the_store()
         "dead-stderr",
         "dead-failure",
     ];
-    #[cfg(unix)]
-    planted.extend([
-        "interrupt-text",
-        "interrupt1-stderr",
-        "interrupt2-stdout",
-        "interrupt2-stderr",
-    ]);
-    for planted in planted {
+    for planted in planted.into_iter().chain(interrupt_words) {
         assert!(
             stored.contains(&canary(planted)),
             "the domain store does not hold {}",
@@ -2053,7 +2059,7 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
     // alone, because a signal is: a Windows process ends with an exit code
     // whatever ended it, which is the death above.
     #[cfg(unix)]
-    let signalled = {
+    {
         let killed = sandbox.script("killed-host.sh", "kill -9 $$\n");
         let signalled = hosted_by(&killed.display().to_string());
         signalled.expect_code(1);
@@ -2065,12 +2071,11 @@ fn a_hosted_member_whose_process_fails_is_a_classified_death() {
                 "detail": "", "domain": DOMAIN,
             })
         );
-        signalled
-    };
-    let mut runs = vec![&unstarted, &ended];
-    #[cfg(unix)]
-    runs.push(&signalled);
-    for run in runs {
+        for surface in [&signalled.stdout, &signalled.stderr] {
+            assert!(!surface.contains(CANARY), "{surface}");
+        }
+    }
+    for run in [&unstarted, &ended] {
         for surface in [&run.stdout, &run.stderr] {
             assert!(!surface.contains(CANARY), "{surface}");
         }

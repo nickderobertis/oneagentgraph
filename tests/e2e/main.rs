@@ -51,7 +51,6 @@ mod continues;
 // drive this binary end to end, which is this tier's edge: every one reads what
 // a change to the crate can break. Their two slow waits are the stall bound's
 // own seconds and twenty fresh domains of one concurrent journey.
-#[cfg(unix)]
 mod sealed;
 // The idle-compaction journeys drive the same POSIX-shell `oneharness_bin`
 // wrapper `continues` does, for the same reason.
