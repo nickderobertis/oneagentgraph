@@ -25,7 +25,7 @@
 //! which is stated once, in `docs/contract.md`'s *Bar fingerprint* paragraph;
 //! what this module adds is where each part comes from. The member's judge list,
 //! `judge_settings`, `required_skills` and the persona it resolves to, merged
-//! into its base config, are read here ([`crate::invoke::bar`]). Each harness
+//! into its base config, are read here (`invoke::bar`). Each harness
 //! judge's share is the `answer_settings` the `oneharness` its run spawns
 //! reports for the config that run is handed, and each llmlint judge's is its
 //! own `llmlint fingerprint --judgment`: each tool is the one that knows which
