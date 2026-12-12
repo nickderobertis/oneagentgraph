@@ -20,12 +20,18 @@
 //!
 //! # The bar fingerprint
 //!
-//! [`bar_fingerprint`] digests everything such a verdict depends on besides the
-//! material: the member's judge configuration (its judge list, `judge_settings`
-//! and each harness judge's oneharness config), each llmlint judge's own
-//! `llmlint fingerprint`, and the persona the member resolves to, merged into its
-//! base config. It runs nothing but those llmlint probes. A judge-only run
-//! computes the same digest before it launches and publishes it on the member's
+//! [`bar_fingerprint`] digests the judge content such a verdict depends on
+//! besides the material, and nothing about how a judge is routed. Which is
+//! which is stated once, in `docs/contract.md`'s *Bar fingerprint* paragraph;
+//! what this module adds is where each part comes from. The member's judge list,
+//! `judge_settings`, `required_skills` and the persona it resolves to, merged
+//! into its base config, are read here ([`crate::invoke::bar`]). Each harness
+//! judge's share is the `answer_settings` the `oneharness` its run spawns
+//! reports for the config that run is handed, and each llmlint judge's is its
+//! own `llmlint fingerprint --judgment`: each tool is the one that knows which
+//! of its settings can change an answer, so this asks rather than keeping a
+//! copy of that line. Those probes are all it runs. A judge-only run computes
+//! the same digest before it launches and publishes it on the member's
 //! `member-settled` as `bar_fingerprint`, so a host can record what a pass was
 //! judged against and later ask whether that bar has moved.
 
@@ -515,14 +521,15 @@ pub(crate) struct Judging {
     artifacts: Vec<String>,
 }
 
-/// Print one digest of `target`'s bar, running nothing but its llmlint judges'
-/// `llmlint fingerprint`.
+/// Print one digest of `target`'s bar, running nothing but its harness judges'
+/// `oneharness config` and its llmlint judges' `llmlint fingerprint --judgment`.
 ///
 /// # Errors
 ///
 /// [`Error::InvalidConfig`] for a graph that does not read or validate, a member
 /// that is absent or has no judge side, a persona or config that cannot be
-/// read, and an llmlint judge whose `fingerprint` fails.
+/// read, and a harness judge's `oneharness config` or an llmlint judge's
+/// `fingerprint --judgment` that fails.
 pub fn bar_fingerprint(
     target: &Target,
     env: &BTreeMap<String, String>,
