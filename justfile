@@ -9,7 +9,8 @@
 # by hand. What a target *does* stays with its project — the `_crate-*` recipes
 # below are the Rust crate's own tools, the `_tier-*` recipes are the split test
 # tiers' (tests/project.json, tests/e2e/project.json,
-# tests/repo-tooling/project.json, tests/judged-lint/project.json), and
+# tests/repo-tooling/project.json, tests/judged-lint/project.json,
+# tests/real-tools/project.json), and
 # npm/project.json names its own.
 
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
@@ -59,9 +60,11 @@ msrv-version := `sed -n 's/^rust-version *= *"\([^"]*\)".*/\1/p' Cargo.toml`
 # (`tests/e2e/sealed.rs`). 0.37.0 is the CLI that links core 0.40.0, the
 # release onejudge 0.29 names as its floor: a two-party member's sealed sides
 # run through it, so it is what holds them in the same domain as the linked
-# core. The e2e suite reads this
+# core. 0.38.2 is the first whose `config --format json` reports
+# `answer_settings`, which `--bar-fingerprint` digests for each harness judge
+# (`src/judge_only.rs`). The e2e suite reads this
 # number (`tests/e2e/support.rs`) and drives only a CLI at it.
-oneharness-version := "0.37.0"
+oneharness-version := "0.38.2"
 
 # The pruner `pool-maintenance` runs, which onevcs runs in this repository's idle
 # warm-pool slots (`onevcs.toml`). `just bootstrap` installs exactly this release
@@ -83,6 +86,7 @@ contract-tests := "contract inventory packaging persona_bar persona_format recor
 e2e-tests := "e2e"
 repo-tooling-tests := "affected_selection tier_partition workflow_contract recipe_arguments prune_superseded_install"
 judged-lint-tests := "lint_llm_diff"
+real-tools-tests := "judge_bar"
 
 # Where the instrumented tiers write their raw profiles. Each tier names its own
 # files (`LLVM_PROFILE_FILE_NAME`), so one tier's run never clears another's, and
@@ -243,6 +247,7 @@ _tier-sources tier:
       e2e) echo tests/e2e/main.rs ;; \
       repo-tooling) echo tests/repo-tooling/*.rs ;; \
       judged-lint) echo tests/judged-lint/*.rs ;; \
+      real-tools) echo tests/real-tools/*.rs ;; \
       *) echo "no test tier named '$1'" >&2; exit 2 ;; \
     esac
 
@@ -261,6 +266,7 @@ _tier-selectors tier:
       e2e) tests="{{e2e-tests}}" ;; \
       repo-tooling) tests="{{repo-tooling-tests}}" ;; \
       judged-lint) tests="{{judged-lint-tests}}" ;; \
+      real-tools) tests="{{real-tools-tests}}" ;; \
       *) echo "no test tier named '$1'" >&2; exit 2 ;; \
     esac; printf -- '--test %s ' $tests
 

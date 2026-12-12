@@ -26,6 +26,8 @@
 //! | `FAKE_LLMLINT_FINGERPRINT=help-fails` | `fingerprint --help` exits `2` |
 //! | `FAKE_LLMLINT_FINGERPRINT=help-blank` | `fingerprint --help` lists no option |
 //! | `FAKE_LLMLINT_FINGERPRINT=help-wider` | `fingerprint --help` also lists `--strictness <LEVEL>`, an option the real one does not have |
+//! | `FAKE_LLMLINT_FINGERPRINT=no-judgment` | answer as a release before `--judgment` does: `fingerprint --help` omits it, and `fingerprint --judgment` is refused as an unexpected argument with exit `2` |
+//! | `FAKE_LLMLINT_VERSION` | the version this double reports, on `--version` and in its default `fingerprint` (default `0.4.3`) |
 //! | `FAKE_LLMLINT_VERDICT=rules` | judge the file `lint` is handed last against the config's fixture rules: exit `1` naming every rule whose `forbid` text it contains, else `0`; exit `2` when the last argument is not a readable file — a lint over the worktree, which only a judge-only run's decision is not |
 //!
 //! A fixture rule is `{id, forbid}` under a config's `rules:`, and a config's
@@ -43,12 +45,15 @@
 //! rather than read in part.
 //!
 //! `fingerprint` answers as the real one does, with one line of 64 lowercase hex
-//! characters: a SHA-256 over every `-c` config and every local plugin it
-//! reaches, by content, and over the `--model`, `--rationales` and
-//! `--prompt-template` content it was given — so editing a rule in an included file, moving a pin, or
-//! editing the template changes it. A config that cannot be read is exit `2`, as
-//! the real one refuses. `fingerprint --help` lists the options it takes in
-//! clap's layout, as the real one does.
+//! characters: a SHA-256 over the version it reports, every `-c` config and
+//! every local plugin it reaches, by content, and over the `--model`,
+//! `--rationales` and `--prompt-template` content it was given — so editing a
+//! rule in an included file, moving a pin, or editing the template changes it.
+//! `fingerprint --judgment` answers as the real one's judgment digest does: the
+//! same, less the version, and over each config as parsed rather than as
+//! written, so a comment or a re-indent leaves it where it was. A config that
+//! cannot be read is exit `2`, as the real one refuses. `fingerprint --help`
+//! lists the options it takes in clap's layout, as the real one does.
 //!
 //! `--version` answers on every verdict, because that is the probe onejudge
 //! makes before any turn: a `bin` that does not answer it is refused at plan
@@ -108,6 +113,8 @@ enum FingerprintMode {
     HelpBlank,
     /// `help-wider`.
     HelpWider,
+    /// `no-judgment`.
+    NoJudgment,
 }
 
 impl FingerprintMode {
@@ -120,9 +127,10 @@ impl FingerprintMode {
                 "help-fails" => Ok(Self::HelpFails),
                 "help-blank" => Ok(Self::HelpBlank),
                 "help-wider" => Ok(Self::HelpWider),
+                "no-judgment" => Ok(Self::NoJudgment),
                 other => Err(format!(
-                    "FAKE_LLMLINT_FINGERPRINT must be garbled, help-fails, help-blank, or \
-                     help-wider; got {other:?}"
+                    "FAKE_LLMLINT_FINGERPRINT must be garbled, help-fails, help-blank, \
+                     help-wider, or no-judgment; got {other:?}"
                 )),
             },
             Err(std::env::VarError::NotUnicode(raw)) => {
@@ -170,7 +178,7 @@ fn main() -> std::process::ExitCode {
         }
     };
     if argv.first().map(String::as_str) == Some("--version") {
-        println!("llmlint 0.4.3");
+        println!("llmlint {}", version());
         return std::process::ExitCode::SUCCESS;
     }
     if argv.first().map(String::as_str) == Some("fingerprint") {
@@ -188,11 +196,22 @@ fn main() -> std::process::ExitCode {
                     print!("{FINGERPRINT_HELP}{WIDER_OPTION}");
                     std::process::ExitCode::SUCCESS
                 }
+                FingerprintMode::NoJudgment => {
+                    print!("{}", without_judgment(FINGERPRINT_HELP));
+                    std::process::ExitCode::SUCCESS
+                }
                 FingerprintMode::Faithful | FingerprintMode::Garbled => {
                     print!("{FINGERPRINT_HELP}");
                     std::process::ExitCode::SUCCESS
                 }
             };
+        }
+        if fingerprint_mode == FingerprintMode::NoJudgment
+            && argv.iter().any(|arg| arg == "--judgment")
+        {
+            // clap's own refusal of a flag the release does not have.
+            eprintln!("error: unexpected argument '--judgment' found");
+            return std::process::ExitCode::from(2);
         }
         return match fingerprint(&argv) {
             // A digest that is not one: what a broken release would print, and
@@ -326,6 +345,8 @@ fn configs(argv: &[String]) -> Result<Vec<std::path::PathBuf>, String> {
 /// its own directory, and its rules as `(id, forbid)`.
 struct Fixture {
     text: String,
+    /// The config as parsed, which a judgment digest reads instead of `text`.
+    document: serde_json::Value,
     plugins: Vec<std::path::PathBuf>,
     rules: Vec<(String, String)>,
 }
@@ -371,6 +392,7 @@ fn fixture(path: &std::path::Path) -> Result<Fixture, String> {
     }
     Ok(Fixture {
         text,
+        document,
         plugins,
         rules,
     })
@@ -419,18 +441,29 @@ fn value_of<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
     })
 }
 
-/// The double's `fingerprint`: SHA-256 over every config reached, by content,
-/// and over the `--model` and the `--prompt-template`'s content when given.
+/// The double's `fingerprint`: SHA-256 over the version it reports, every
+/// config reached, by content, and over the `--model` and the
+/// `--prompt-template`'s content when given. Under `--judgment`, the version
+/// is left out and each config is taken as parsed.
 fn fingerprint(argv: &[String]) -> Result<String, String> {
     use sha2::{Digest as _, Sha256};
+    let judgment = argv.iter().any(|arg| arg == "--judgment");
     let mut hasher = Sha256::new();
-    hasher.update(b"fake-llmlint 0.4.3\n");
+    if judgment {
+        hasher.update(b"fake-llmlint judgment\n");
+    } else {
+        hasher.update(format!("fake-llmlint {}\n", version()).as_bytes());
+    }
     let mut take = |part: &str| {
         hasher.update(part.len().to_le_bytes());
         hasher.update(part.as_bytes());
     };
     for read in reached(&configs(argv)?)? {
-        take(&read.text);
+        if judgment {
+            take(&read.document.to_string());
+        } else {
+            take(&read.text);
+        }
     }
     take(value_of(argv, "--model").unwrap_or(""));
     take(if argv.iter().any(|arg| arg == "--rationales") {
@@ -456,6 +489,29 @@ fn fingerprint(argv: &[String]) -> Result<String, String> {
 /// `tests/judged-lint/lint_llm_diff.rs` holds every option line of it to the
 /// installed llmlint, so the double cannot list an option the real one lacks.
 const FINGERPRINT_HELP: &str = include_str!("llmlint-fingerprint-help.txt");
+
+/// The version this double reports — `FAKE_LLMLINT_VERSION`, else onejudge's
+/// own floor (see the module docs).
+fn version() -> String {
+    std::env::var("FAKE_LLMLINT_VERSION").unwrap_or_else(|_| "0.4.3".to_string())
+}
+
+/// `help` without its `--judgment` option and the lines describing it — what
+/// a release before that flag lists.
+fn without_judgment(help: &str) -> String {
+    let mut kept = String::new();
+    let mut skipping = false;
+    for line in help.lines() {
+        if line.trim_start().starts_with('-') {
+            skipping = line.trim_start().starts_with("--judgment");
+        }
+        if !skipping {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    kept
+}
 
 /// An option a later llmlint might list, which `help-wider` adds to the help —
 /// so a journey can show that what is forwarded follows the help as listed.

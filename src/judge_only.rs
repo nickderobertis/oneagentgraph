@@ -20,12 +20,18 @@
 //!
 //! # The bar fingerprint
 //!
-//! [`bar_fingerprint`] digests everything such a verdict depends on besides the
-//! material: the member's judge configuration (its judge list, `judge_settings`
-//! and each harness judge's oneharness config), each llmlint judge's own
-//! `llmlint fingerprint`, and the persona the member resolves to, merged into its
-//! base config. It runs nothing but those llmlint probes. A judge-only run
-//! computes the same digest before it launches and publishes it on the member's
+//! [`bar_fingerprint`] digests the judge content such a verdict depends on
+//! besides the material, and nothing about how a judge is routed. Which is
+//! which is stated once, in `docs/contract.md`'s *Bar fingerprint* paragraph;
+//! what this module adds is where each part comes from. The member's judge list,
+//! `judge_settings`, `required_skills` and the persona it resolves to, merged
+//! into its base config, are read here (`invoke::bar`). Each harness
+//! judge's share is the `answer_settings` the `oneharness` its run spawns
+//! reports for the config that run is handed, and each llmlint judge's is its
+//! own `llmlint fingerprint --judgment`: each tool is the one that knows which
+//! of its settings can change an answer, so this asks rather than keeping a
+//! copy of that line. Those probes are all it runs. A judge-only run computes
+//! the same digest before it launches and publishes it on the member's
 //! `member-settled` as `bar_fingerprint`, so a host can record what a pass was
 //! judged against and later ask whether that bar has moved.
 
@@ -58,7 +64,23 @@ pub const EXIT_COULD_NOT_JUDGE: i32 = 2;
 /// The version of the material a [`BarFingerprint`] digests. Raised whenever
 /// what is digested changes shape, so a digest recorded before the change reads
 /// as a bar that moved rather than one that silently means something else.
-const BAR_FORMAT: &str = "oneagentgraph.bar/1";
+const BAR_FORMAT: &str = "oneagentgraph.bar/2";
+
+/// Whether a harness judge candidate's `model` is judge content — whether a
+/// change of model voids a review recorded under the old one.
+///
+/// It is, today: a different model can answer the same bar differently. The
+/// one place this is decided, because it — and whether a tool's version should
+/// count, which nothing here adds — is a choice that may be reversed; reversing
+/// it is this constant and the [`BAR_FORMAT`] it then has to raise.
+const MODEL_IS_JUDGE_CONTENT: bool = true;
+
+/// The first `llmlint` release whose `fingerprint` takes `--judgment`.
+const LLMLINT_JUDGMENT_RELEASE: &str = "0.4.17";
+
+/// The first `oneharness` release whose `config --format json` reports
+/// `answer_settings`.
+const ONEHARNESS_ANSWER_SETTINGS_RELEASE: &str = "0.38.2";
 
 /// Which member's bar, in which graph — what [`bar_fingerprint`] reads and a
 /// judge-only [`Request`] runs.
@@ -499,14 +521,15 @@ pub(crate) struct Judging {
     artifacts: Vec<String>,
 }
 
-/// Print one digest of `target`'s bar, running nothing but its llmlint judges'
-/// `llmlint fingerprint`.
+/// Print one digest of `target`'s bar, running nothing but its harness judges'
+/// `oneharness config` and its llmlint judges' `llmlint fingerprint --judgment`.
 ///
 /// # Errors
 ///
 /// [`Error::InvalidConfig`] for a graph that does not read or validate, a member
 /// that is absent or has no judge side, a persona or config that cannot be
-/// read, and an llmlint judge whose `fingerprint` fails.
+/// read, and a harness judge's `oneharness config` or an llmlint judge's
+/// `fingerprint --judgment` that fails.
 pub fn bar_fingerprint(
     target: &Target,
     env: &BTreeMap<String, String>,
@@ -520,17 +543,24 @@ pub fn bar_fingerprint(
     crate::config::validate(&graph)?;
     let persona = persona_ref(target.persona.as_deref())?;
     let member = select(&mut graph, target.member.as_str(), persona)?.clone();
-    let scratch = std::env::temp_dir();
+    // Where each harness judge's config is written for oneharness to resolve,
+    // as a run writes it into the member's scratch; gone when this returns.
+    let scratch = tempfile::tempdir().map_err(|err| {
+        Error::InvalidConfig(format!(
+            "cannot create a directory to resolve the judges' configs in: {err}"
+        ))
+    })?;
+    let oneharness_bin = crate::run::oneharness_bin(env);
     let context = Context {
         domain: None,
         dir: &target.dir,
-        scratch: &scratch,
+        scratch: scratch.path(),
         graph_dir: document.base_dir.as_deref(),
         personas: graph.personas.as_deref(),
         task: None,
         task_text: TaskText::under(graph.version),
         session: "bar-fingerprint",
-        oneharness_bin: "",
+        oneharness_bin: &oneharness_bin,
         background: false,
     };
     fingerprint(&member, &context, &mut resolver, &graph_env(&graph, env))
@@ -795,6 +825,11 @@ pub(crate) fn fingerprint(
 ) -> Result<BarFingerprint, Error> {
     let bar = crate::invoke::bar(member, context, resolver)?;
     let worktree = crate::invoke::worktree(member, context);
+    let answer_settings = bar
+        .harness
+        .iter()
+        .map(|probe| answer_settings(probe, context, env))
+        .collect::<Result<Vec<_>, _>>()?;
     let llmlint = bar
         .llmlint
         .iter()
@@ -803,6 +838,7 @@ pub(crate) fn fingerprint(
     let material = serde_json::json!({
         "format": BAR_FORMAT,
         "member": bar.document,
+        "answer_settings": answer_settings,
         "llmlint": llmlint,
     });
     let canonical = serde_json::to_vec(&canonicalize(material)).map_err(|err| {
@@ -828,6 +864,80 @@ fn canonicalize(value: Value) -> Value {
         Value::Array(items) => Value::Array(items.into_iter().map(canonicalize).collect()),
         other => other,
     }
+}
+
+/// One harness judge's `answer_settings`, as the `oneharness` its run would
+/// spawn reports them for the config that run is handed — resolved through its
+/// `extends` chain, under the environment the run gives its judges.
+///
+/// What oneharness reports there is exactly the model and settings that can
+/// change a judge's answer, so everything else a config says — credentials,
+/// accounts, identities, fallback order, unreachable variants, comments and
+/// layout — is left out by the one tool that knows which is which.
+fn answer_settings(
+    probe: &crate::invoke::HarnessBar,
+    context: &Context<'_>,
+    env: &BTreeMap<String, String>,
+) -> Result<Value, Error> {
+    let bin = context.oneharness_bin;
+    let refused = |why: String| {
+        Error::InvalidConfig(format!(
+            "judge entry {}: `{bin} config --format json` {why}",
+            probe.entry
+        ))
+    };
+    // Written beside the config a run of this member hands its judge, under a
+    // name no run writes; removed once read, whatever the answer.
+    let path = context
+        .scratch
+        .join(format!("bar-judge-{}.toml", probe.entry));
+    std::fs::write(&path, &probe.config)
+        .map_err(|err| refused(format!("could not be handed {}: {err}", path.display())))?;
+    let output = std::process::Command::new(bin)
+        .args(["config", "--format", "json", "--config"])
+        .arg(&path)
+        .env_clear()
+        .envs(env)
+        .stdin(std::process::Stdio::null())
+        .output();
+    let _ = std::fs::remove_file(&path);
+    let output = output.map_err(|err| refused(format!("could not run: {err}")))?;
+    if !output.status.success() {
+        return Err(refused(format!(
+            "failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    reported_answer_settings(&String::from_utf8_lossy(&output.stdout)).map_err(refused)
+}
+
+/// The `answer_settings` out of `oneharness config --format json`'s report,
+/// and nothing else of it — not its schema version, the files it read, or any
+/// version a later release adds — with each candidate's `model` kept or
+/// dropped as [`MODEL_IS_JUDGE_CONTENT`] says.
+fn reported_answer_settings(report: &str) -> Result<Value, String> {
+    let report: Value = serde_json::from_str(report)
+        .map_err(|err| format!("printed something that is not JSON: {err}"))?;
+    let missing = || {
+        format!(
+            "reports no `answer_settings`; a bar fingerprint needs oneharness \
+             {ONEHARNESS_ANSWER_SETTINGS_RELEASE} or later"
+        )
+    };
+    let mut settings = report.get("answer_settings").cloned().ok_or_else(missing)?;
+    let candidates = settings
+        .get_mut("candidates")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(missing)?;
+    if !MODEL_IS_JUDGE_CONTENT {
+        for candidate in candidates.iter_mut() {
+            if let Some(candidate) = candidate.as_object_mut() {
+                candidate.remove("model");
+            }
+        }
+    }
+    Ok(settings)
 }
 
 /// The options `<bin> fingerprint` takes, as its own `--help` lists them —
@@ -867,6 +977,13 @@ fn fingerprint_options(
     Ok(options)
 }
 
+/// Options `fingerprint --help` lists that are never forwarded from a judge's
+/// `args`: help itself, and the two that decide what `fingerprint` *prints*
+/// rather than what it digests — `--judgment`, which is always passed, and
+/// `--format`, which `lint` also takes and which would turn the one line read
+/// back into a document.
+const NOT_FORWARDED: [&str; 4] = ["-h", "--help", "--judgment", "--format"];
+
 /// Every option a clap `--help` lists: each line that opens with `-` names
 /// one or two spellings, and takes a value when a `<VALUE>` follows them.
 fn options_listed(help: &str) -> Vec<(String, bool)> {
@@ -879,7 +996,7 @@ fn options_listed(help: &str) -> Vec<(String, bool)> {
         let takes_value = head.contains('<');
         for word in head.split_whitespace() {
             let spelling = word.trim_end_matches(',');
-            if spelling.starts_with('-') && spelling != "-h" && spelling != "--help" {
+            if spelling.starts_with('-') && !NOT_FORWARDED.contains(&spelling) {
                 options.push((spelling.to_string(), takes_value));
             }
         }
@@ -919,9 +1036,11 @@ fn fingerprint_args(args: &[String], options: &[(String, bool)]) -> Vec<String> 
     kept
 }
 
-/// One llmlint judge's own `<bin> fingerprint`, run as onejudge would run its
-/// `lint`: the same config, from the member's worktree, in the member's
-/// environment.
+/// One llmlint judge's own `<bin> fingerprint --judgment`, run as onejudge
+/// would run its `lint`: the same config, from the member's worktree, in the
+/// member's environment. `--judgment` digests what the judge is asked and the
+/// settings that can change its answer, leaving out how it is routed and every
+/// tool's version.
 fn llmlint_fingerprint(
     probe: &crate::invoke::LlmlintBar,
     worktree: &Path,
@@ -929,7 +1048,7 @@ fn llmlint_fingerprint(
 ) -> Result<String, Error> {
     let refused = |why: String| {
         Error::InvalidConfig(format!(
-            "judge entry {}: `{} fingerprint` {why}",
+            "judge entry {}: `{} fingerprint --judgment` {why}",
             probe.entry, probe.bin
         ))
     };
@@ -940,7 +1059,7 @@ fn llmlint_fingerprint(
             .map_err(|why| Error::InvalidConfig(format!("judge entry {}: {why}", probe.entry)))?
     };
     let mut command = std::process::Command::new(&probe.bin);
-    command.arg("fingerprint");
+    command.args(["fingerprint", "--judgment"]);
     if let Some(config) = &probe.config {
         command.arg("-c").arg(config);
     }
@@ -955,10 +1074,20 @@ fn llmlint_fingerprint(
         .output()
         .map_err(|err| refused(format!("could not run: {err}")))?;
     if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // A release before `--judgment` refuses the flag by name.
+        let needs = if stderr.contains("--judgment") {
+            format!(
+                "; a bar fingerprint needs `llmlint fingerprint --judgment`, which llmlint \
+                 {LLMLINT_JUDGMENT_RELEASE} and later carry"
+            )
+        } else {
+            String::new()
+        };
         return Err(refused(format!(
-            "failed ({}): {}",
+            "failed ({}): {}{needs}",
             output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr.trim()
         )));
     }
     let digest = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -987,11 +1116,17 @@ mod tests {
             [
                 ("-c".to_string(), true),
                 ("--config".to_string(), true),
+                ("--oneharness-config".to_string(), true),
+                ("--oneharness-bin".to_string(), true),
                 ("--model".to_string(), true),
                 ("--prompt-template".to_string(), true),
+                ("--schema-max-retries".to_string(), true),
                 ("--rationales".to_string(), false),
+                ("--no-rationales".to_string(), false),
+                ("--max-prompt-chars".to_string(), true),
                 ("--cwd".to_string(), true),
-            ]
+            ],
+            "every option but help, `--judgment` and `--format`"
         );
         let args: Vec<String> = [
             "--label",
@@ -1022,6 +1157,49 @@ mod tests {
                 "-c=equals.yml",
             ]
         );
+    }
+
+    /// Only `answer_settings` is read out of `oneharness config`'s report:
+    /// a report that differs in nothing else a judge's answer depends on — its
+    /// schema version, the files it read, a version a later release adds —
+    /// reads the same, and one with no `answer_settings` names the release
+    /// that reports them.
+    #[test]
+    fn only_the_answer_settings_are_read_out_of_oneharness_config() {
+        let settings = serde_json::json!({"candidates": [
+            {"harness": "claude-code", "model": "opus", "settings": {"mode": "read-only"}}
+        ]});
+        let one = serde_json::json!({
+            "schema_version": "1", "config_files": ["/a/judge.toml"],
+            "harnesses": {"value": ["claude-code"]}, "answer_settings": settings,
+        });
+        let two = serde_json::json!({
+            "schema_version": "2", "config_files": ["/b/judge.toml", "/b/parent.toml"],
+            "oneharness_version": "9.9.9", "harnesses": {"value": ["claude-code:api"]},
+            "answer_settings": settings,
+        });
+        assert_eq!(
+            reported_answer_settings(&one.to_string()).expect("reported"),
+            reported_answer_settings(&two.to_string()).expect("reported"),
+        );
+        assert_eq!(
+            reported_answer_settings(&one.to_string()).expect("reported")["candidates"][0]["model"],
+            "opus",
+            "the model is judge content while MODEL_IS_JUDGE_CONTENT says so"
+        );
+        for older in [
+            serde_json::json!({"schema_version": "1"}),
+            serde_json::json!({"answer_settings": {}}),
+        ] {
+            let refused = reported_answer_settings(&older.to_string()).expect_err("refused");
+            assert!(
+                refused.contains(ONEHARNESS_ANSWER_SETTINGS_RELEASE),
+                "{refused}"
+            );
+        }
+        assert!(reported_answer_settings("not json")
+            .expect_err("refused")
+            .contains("not JSON"));
     }
 
     #[test]

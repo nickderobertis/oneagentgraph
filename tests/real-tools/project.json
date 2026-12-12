@@ -1,0 +1,29 @@
+{
+  "name": "oneagentgraph-real-tools",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "sourceRoot": "tests/real-tools",
+  "tags": ["scope:tests", "lang:rust"],
+  "implicitDependencies": ["oneagentgraph"],
+  "targets": {
+    "bootstrap": { "executor": "nx:noop" },
+    "format": { "command": "just _tier-format real-tools" },
+    "format-check": {
+      "command": "just _tier-fmt-check real-tools",
+      "inputs": ["realToolsSource", "{workspaceRoot}/rustfmt.toml"]
+    },
+    "lint": {
+      "command": "just _tier-lint real-tools",
+      "inputs": ["realToolsSource", "crateSource", "{workspaceRoot}/clippy.toml"]
+    },
+    "test": {
+      "command": "just _tier-test-quick real-tools",
+      "inputs": ["realToolsSource", "crateSource", "realToolsReads"],
+      "parallelism": false
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": ["format-check", "lint", "test"]
+    }
+  }
+}

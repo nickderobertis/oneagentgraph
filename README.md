@@ -187,8 +187,10 @@ oneagentgraph run graphs/planner.yaml --judge-only --member worker \
 
 It exits `0` when the bar is met, `1` with the findings on stderr when it is not,
 and `2` when no judgement was reached. `--bar-fingerprint` in place of `--input`
-prints one digest of that bar and runs nothing, so a host can record what a pass
+prints one digest of that bar and runs no judge, so a host can record what a pass
 was judged against; the judge-only run's `member-settled` carries the same digest.
+It covers what the judges are asked and the settings that can change their
+answers, never how they are routed — `docs/contract.md` states the line.
 
 The verdict is also data: one `judge-verdict` envelope on the stream, after the
 member's `member-settled`, carries the `verdict` (`pass`, `fail` or

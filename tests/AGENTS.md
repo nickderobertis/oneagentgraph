@@ -11,18 +11,19 @@ split is in which test binaries each project's targets hand to cargo.
 | `oneagentgraph-e2e` | `tests/e2e/` | the binary journeys | yes |
 | `oneagentgraph-repo-tooling` | `tests/repo-tooling/` | the justfile, `scripts/`, Nx, and workflow journeys | no |
 | `oneagentgraph-judged-lint` | `tests/judged-lint/` | `just lint-llm-diff` through real Nx and the installed llmlint, in `check` only (Linux CI installs llmlint for it); its inputs are only what that tier reads (`judgedLintReads`) | no |
+| `oneagentgraph-real-tools` | `tests/real-tools/` | the binary over the installed llmlint and the pinned oneharness with no double for either, in `check` only (Linux CI installs llmlint for it); it depends on the crate, and is cheap, so a crate change runs it | no |
 
 Rules that hold as this grows:
 
 - **A test target belongs to exactly one tier.** The justfile's `contract-tests`,
-  `e2e-tests`, `repo-tooling-tests`, and `judged-lint-tests` lists are the
+  `e2e-tests`, `repo-tooling-tests`, `judged-lint-tests`, and `real-tools-tests` lists are the
   assignment, and `tests/repo-tooling/tier_partition.rs` fails the gate on a
   target in no list, in two, or outside the directory its tier's project owns. Cargo discovers a new
   `tests/*.rs` by itself; add its name to `contract-tests` in the same change.
 - **A file a test reads is an input of that tier's `test` target.** Nx cannot see
   through `include_str!` or a path joined onto `CARGO_MANIFEST_DIR`, so the
   repository files each tier reads are named in `nx.json` (`contractReads`,
-  `e2eReads`, `repoToolingReads`, `judgedLintReads`). A file missing there is a
+  `e2eReads`, `repoToolingReads`, `judgedLintReads`, `realToolsReads`). A file missing there is a
   change that replays a stale green from the cache, and one Nx does not count as
   reaching the tier.
 - **Coverage is one floor over the three instrumented tiers.** Each writes its

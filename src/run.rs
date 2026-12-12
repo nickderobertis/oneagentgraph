@@ -2721,6 +2721,23 @@ fn settle_session_store() {
     }
 }
 
+/// The `oneharness` binary a run drives, overridable so a test — or a host with
+/// a pinned install — can name its own.
+///
+/// There is no companion for `onejudge`: `docs/contract.md` runs that one through
+/// its library, so no build of this crate has a `onejudge` binary to point at.
+pub const ONEHARNESS_BIN_ENV: &str = "ONEAGENTGRAPH_ONEHARNESS_BIN";
+
+/// The `oneharness` binary a run drives, as `env` names it: the one
+/// [`ONEHARNESS_BIN_ENV`] gives, else `oneharness` on `PATH`. A bar fingerprint
+/// asks the same one, so it resolves a judge's config as that judge's run would.
+#[must_use]
+pub fn oneharness_bin(env: &BTreeMap<String, String>) -> String {
+    env.get(ONEHARNESS_BIN_ENV)
+        .cloned()
+        .unwrap_or_else(|| "oneharness".into())
+}
+
 /// Expand `${VAR}` references in a graph's `env` value.
 ///
 /// The contract shows `${HOME}`, so this is the shell-shaped spelling an author

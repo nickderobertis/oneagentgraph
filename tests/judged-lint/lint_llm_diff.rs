@@ -586,7 +586,9 @@ fn an_explicit_or_ambient_cache_skip_judges_again() {
 /// reach `llmlint fingerprint` by reading that output — so every option line
 /// the subset names must be one the installed llmlint lists, word for word.
 /// Without this the double and the parser could agree on an option the real
-/// CLI dropped or never took, and every journey would pass against it.
+/// CLI dropped or never took, and every journey would pass against it. The
+/// subset is the help of a release that carries `--judgment`, which every bar
+/// fingerprint passes, so an installed llmlint without it fails here too.
 #[test]
 fn the_fingerprint_help_the_double_answers_with_is_the_installed_llmlints() {
     let subset = include_str!("../../src/bin/llmlint-fingerprint-help.txt");
@@ -607,6 +609,13 @@ fn the_fingerprint_help_the_double_answers_with_is_the_installed_llmlints() {
         .filter(|line| line.trim_start().starts_with('-'))
         .collect();
     assert!(!options.is_empty(), "the subset lists no option");
+    assert!(
+        options
+            .iter()
+            .any(|option| option.trim_start() == "--judgment"),
+        "src/bin/llmlint-fingerprint-help.txt is not the help of an llmlint that carries \
+         `fingerprint --judgment`"
+    );
     for option in options {
         assert!(
             listed.contains(&option),

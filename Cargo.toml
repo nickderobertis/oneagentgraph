@@ -819,6 +819,10 @@ ureq = { version = "3", default-features = false, features = [
 # config; `toml_edit` keeps the rest of the operator's file — comments included —
 # byte-identical, so the copy in the run record still reads as what they wrote.
 toml_edit = "0.23"
+# `--bar-fingerprint` hands each harness judge's config to `oneharness config` as
+# a file, the way a run hands it over, in a directory of its own that is gone
+# when the fingerprint returns. Already in the graph as a dev-dependency.
+tempfile = "3"
 # Scratch ownership is an `owner.lock` flock plus a pid-with-start-token, and
 # reaping a member's descendants is a signal to a proven process group. All four
 # are kernel facilities with no safe-Rust equivalent in std.
@@ -912,6 +916,13 @@ path = "tests/repo-tooling/prune_superseded_install.rs"
 [[test]]
 name = "lint_llm_diff"
 path = "tests/judged-lint/lint_llm_diff.rs"
+
+# The real-tools tier (`tests/real-tools/project.json`): the binary driven over
+# the installed llmlint and the pinned oneharness, with no double for either.
+# Linux-only, like the judged-lint tier, because only that leg installs llmlint.
+[[test]]
+name = "judge_bar"
+path = "tests/real-tools/judge_bar.rs"
 
 # A CLI binary: optimize for a small, fast-starting artifact.
 [profile.release]
