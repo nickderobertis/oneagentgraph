@@ -87,7 +87,8 @@ jobs:
       # tests/e2e/history_store.rs records a run's file-system calls with it.
       - name: Install strace
         run: sudo apt-get update -qq && sudo apt-get install -y -qq strace
-      # tests/judged-lint drives `just lint-llm-diff` through the installed llmlint.
+      # tests/judged-lint drives `just lint-llm-diff`, and tests/real-tools the
+      # binary, through the installed llmlint.
       - uses: astral-sh/setup-uv@v6
       - name: Install llmlint toolchain
         run: just setup-llmlint
@@ -125,7 +126,8 @@ jobs:
       # tests/e2e/history_store.rs records a run's file-system calls with it.
       - name: Install strace
         run: sudo apt-get update -qq && sudo apt-get install -y -qq strace
-      # tests/judged-lint drives `just lint-llm-diff` through the installed llmlint.
+      # tests/judged-lint drives `just lint-llm-diff`, and tests/real-tools the
+      # binary, through the installed llmlint.
       - uses: astral-sh/setup-uv@v6
       - name: Install llmlint toolchain
         run: just setup-llmlint

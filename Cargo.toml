@@ -917,6 +917,13 @@ path = "tests/repo-tooling/prune_superseded_install.rs"
 name = "lint_llm_diff"
 path = "tests/judged-lint/lint_llm_diff.rs"
 
+# The real-tools tier (`tests/real-tools/project.json`): the binary driven over
+# the installed llmlint and the pinned oneharness, with no double for either.
+# Linux-only, like the judged-lint tier, because only that leg installs llmlint.
+[[test]]
+name = "judge_bar"
+path = "tests/real-tools/judge_bar.rs"
+
 # A CLI binary: optimize for a small, fast-starting artifact.
 [profile.release]
 strip = true

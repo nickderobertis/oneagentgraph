@@ -71,6 +71,8 @@
       "{workspaceRoot}/rust-toolchain.toml",
       "sharedGlobals"
     ],
+    "realToolsSource": ["{projectRoot}/**/*", "sharedGlobals"],
+    "realToolsReads": ["{workspaceRoot}/justfile"],
     "judgedLintSource": ["{projectRoot}/**/*", "{workspaceRoot}/tests/repo-tooling/checkout.rs"],
     "judgedLintReads": [
       "{workspaceRoot}/nx.json",

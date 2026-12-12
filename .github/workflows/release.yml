@@ -125,7 +125,8 @@ jobs:
         with:
           tool: just,nextest,cargo-llvm-cov
       - run: just bootstrap
-      # tests/judged-lint drives `just lint-llm-diff` through the installed llmlint.
+      # tests/judged-lint drives `just lint-llm-diff`, and tests/real-tools the
+      # binary, through the installed llmlint.
       - uses: astral-sh/setup-uv@v6
       - run: just setup-llmlint
       - run: just check

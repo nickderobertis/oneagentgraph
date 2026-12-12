@@ -45,7 +45,7 @@ set -uo pipefail
 # `llmlint fingerprint`, the judge digest the cached `lint-llm-diff` target keys
 # on, while refusing a judge reply that leaves a selected rule unanswered (0.4.11),
 # and `llmlint fingerprint --judgment`, the digest `--bar-fingerprint` takes of an
-# llmlint judge, which tests/judged-lint/judge_bar.rs drives (0.4.17).
+# llmlint judge, which tests/real-tools/judge_bar.rs drives (0.4.17).
 # tests/judged-lint/lint_llm_diff.rs drives the installed release end to end.
 readonly LLMLINT_MIN="0.4.17"
 readonly BIN_DIR="$HOME/.local/bin"
