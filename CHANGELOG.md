@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0](https://github.com/nickderobertis/oneagentgraph/compare/v0.19.1...v0.20.0) - 2026-12-12
+
+### Added
+
+- *(judge-only)* [**breaking**] digest only what reaches the judge into the bar fingerprint ([#335](https://github.com/nickderobertis/oneagentgraph/pull/335))
+
+### Fixed
+
+- *(sealed)* run oneagentgraph's sealed members and their proofs on Windows ([#332](https://github.com/nickderobertis/oneagentgraph/pull/332))
+
 ## [0.19.1](https://github.com/nickderobertis/oneagentgraph/compare/v0.19.0...v0.19.1) - 2026-12-10
 
 ### Fixed
