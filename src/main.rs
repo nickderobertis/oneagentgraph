@@ -31,13 +31,6 @@ use oneagentgraph::{config, health, history, judge_only, run, smoke, sweep};
 /// Where run state lives unless the environment says otherwise.
 const STATE_DIR_ENV: &str = "ONEAGENTGRAPH_STATE_DIR";
 
-/// The `oneharness` binary a run drives, overridable so a test — or a host with
-/// a pinned install — can name its own.
-///
-/// There is no companion for `onejudge`: `docs/contract.md` runs that one through
-/// its library, so no build of this crate has a `onejudge` binary to point at.
-const ONEHARNESS_BIN_ENV: &str = "ONEAGENTGRAPH_ONEHARNESS_BIN";
-
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // `vars()` panics on an environment this process did not choose: one
@@ -1019,9 +1012,7 @@ fn state_dir(env: &BTreeMap<String, String>) -> PathBuf {
     )
 }
 
-/// The `oneharness` binary a run drives.
+/// The `oneharness` binary a run drives — see [`oneagentgraph::run::oneharness_bin`].
 fn oneharness_bin(env: &BTreeMap<String, String>) -> String {
-    env.get(ONEHARNESS_BIN_ENV)
-        .cloned()
-        .unwrap_or_else(|| "oneharness".into())
+    oneagentgraph::run::oneharness_bin(env)
 }

@@ -4,17 +4,41 @@ Options:
   -c, --config <PATH>
           llmlint config file(s); repeatable. Replaces nested upward discovery
 
+      --oneharness-config <PATH>
+          oneharness config file to forward via `--config` (repeatable; layered above the configured ones, later flags overriding earlier)
+
+      --oneharness-bin <PATH>
+          Override the oneharness binary (else `$LLMLINT_ONEHARNESS_BIN`, PATH, or a `oneharness` beside the llmlint executable). Its path is not hashed
+
       --model <NAME>
           Default judge model (overrides config `oneharness.model`)
 
       --prompt-template <PATH>
           Override the master prompt template with this file's contents
 
+      --schema-max-retries <N>
+          Schema-validation re-prompt budget (overrides config `oneharness.schema_max_retries`)
+
       --rationales
           Require a `rationale` for every rule's verdict (overrides config)
 
+      --no-rationales
+          Disable rationales (overrides config). The inverse of `--rationales`
+
+      --max-prompt-chars <N>
+          The most characters any one judge prompt may hold (overrides config `max_prompt_chars`)
+
       --cwd <DIR>
           Directory to lint from (config discovery + the harness cwd). Default: cwd
+
+      --judgment
+          Print the judgment digest instead: what the judge is asked and the settings oneharness reports can change its answer (its `answer_settings`, oneharness >= 0.38.2), leaving out how the judge is routed — llmlint's and oneharness's versions, the oneharness config files' text, paths and `extends` chain, and every routing setting. A key for whether a past verdict still stands; the default digest stays the key for replaying one
+
+      --format <FORMAT>
+          Output format. `human` (the default) prints the digest alone, one line of 64 lowercase hex. `json` prints `{"fingerprint": <digest>, "oneharness_config_files": [...]}`, adding every oneharness config file the judge run would read as `oneharness config` resolves them (named, discovered and `extends` parents, absolute), so a tool can find them without re-implementing oneharness's discovery
+
+          [default: human]
+          [possible values: human, json]
 
   -h, --help
           Print help (see a summary with '-h')

@@ -471,20 +471,36 @@ fn required_skills_over(config: &mut serde_json::Map<String, Value>, skills: &[S
 ///
 /// Read through the same resolver, catalog lookup and persona merge a dispatch
 /// of this member uses, so the bar digested is the bar a run of it applies: the
-/// member's own judge list and `judge_settings` as the graph wrote them, each
-/// harness judge's oneharness config as read (its routing), the persona
-/// document the member resolves to, and the effective onejudge config that
-/// persona merges into — less the keys a judge never reads (`provider`, which
-/// the judge list above stands for; `session`; `task`; `skill`; and
+/// member's own judge list and `judge_settings` as the graph wrote them, the
+/// persona document the member resolves to, and the effective onejudge config
+/// that persona merges into — less the keys a judge never reads (`provider`,
+/// which the judge list above stands for; `session`; `task`; `skill`; and
 /// `user.max_turns`, which bounds the agent loop and not the bar).
 ///
-/// An llmlint judge's bar is the rules it would load, which only llmlint can
-/// enumerate, so each one is returned as what to ask it rather than read here.
+/// A harness judge's share of the bar is the model and settings its oneharness
+/// config resolves to, which only oneharness can resolve — through `extends`,
+/// under the environment — so each one is returned as the config to ask it
+/// about rather than read here, and its text, which is mostly routing, is not
+/// part of the bar. An llmlint judge's bar is the rules it would load, which only
+/// llmlint can enumerate, so each one is returned as what to ask it too.
 pub(crate) struct Bar {
     /// The material this crate can read for itself, as one JSON document.
     pub(crate) document: Value,
+    /// Each harness judge, in list order, as the config to ask oneharness about.
+    pub(crate) harness: Vec<HarnessBar>,
     /// Each llmlint judge, in list order, as the `llmlint fingerprint` to run.
     pub(crate) llmlint: Vec<LlmlintBar>,
+}
+
+/// One harness judge's side of a [`Bar`]: the oneharness config a run of it
+/// hands over, which `oneharness config` resolves to its `answer_settings`.
+pub(crate) struct HarnessBar {
+    /// The judge's 1-based position in the member's list, for a refusal.
+    pub(crate) entry: usize,
+    /// The config as the judge's run is handed it — its paths anchored and its
+    /// `model` stamped — but with no run's scratch or domain stamped in, neither
+    /// of which a judge's answer depends on.
+    pub(crate) config: String,
 }
 
 /// One llmlint judge's side of a [`Bar`]: what `<bin> fingerprint` is asked.
@@ -532,17 +548,32 @@ pub(crate) fn bar(
         // completion criterion and names each to every judge.
         required_skills_over(map, &member.required_skills);
     }
-    let mut routing = Vec::with_capacity(member.judge.len());
+    let mut harnesses = Vec::new();
     let mut llmlint = Vec::new();
     for (index, judge) in member.judge.iter().enumerate() {
         let entry = index + 1;
-        routing.push(match judge {
-            JudgeSide::Harness(harness) => Value::String(
-                resolver
-                    .resolve(&harness.oneharness_config, context.graph_dir)?
-                    .content
-                    .clone(),
-            ),
+        match judge {
+            JudgeSide::Harness(harness) => {
+                let (config, _) = harness_side(
+                    &harness.oneharness_config,
+                    None,
+                    Side {
+                        model: harness.model.as_deref(),
+                        mode: None,
+                        scratch: None,
+                        domain: None,
+                    },
+                    context,
+                    resolver,
+                )
+                .map_err(|err| match err {
+                    Error::InvalidConfig(why) => {
+                        Error::InvalidConfig(format!("judge entry {entry}: {why}"))
+                    }
+                    other => other,
+                })?;
+                harnesses.push(HarnessBar { entry, config });
+            }
             JudgeSide::Llmlint(side) => {
                 llmlint.push(LlmlintBar {
                     entry,
@@ -554,19 +585,21 @@ pub(crate) fn bar(
                         .transpose()?,
                     args: side.args.clone(),
                 });
-                Value::Null
             }
-            JudgeSide::Command(_) => Value::Null,
-        });
+            JudgeSide::Command(_) => {}
+        }
     }
     let document = serde_json::json!({
         "judge": member.judge,
         "judge_settings": member.judge_settings,
-        "judge_routing": routing,
         "persona": persona_text,
         "bar": effective,
     });
-    Ok(Bar { document, llmlint })
+    Ok(Bar {
+        document,
+        harness: harnesses,
+        llmlint,
+    })
 }
 
 /// The directory a member works in, as [`build`] resolves it — what an llmlint

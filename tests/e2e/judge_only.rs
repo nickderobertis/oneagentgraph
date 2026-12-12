@@ -7,7 +7,10 @@
 //! — and an llmlint judge whose `bin` is the llmlint double, judging the input
 //! against fixture rules its config and a file that config includes declare.
 //! What each judge was handed is read off the doubles' own recordings; what the
-//! run decided is read off the exit code, the stream and stderr.
+//! run decided is read off the exit code, the stream and stderr. The harness
+//! judge's share of the bar is what the real `oneharness config` reports as its
+//! `answer_settings`, and the llmlint judge's is the double's answer to
+//! `fingerprint --judgment`.
 
 // llmlint: ignore-file[e2e_not_mocked] the declaration every journey file
 // carries: the paid harness process is the one sanctioned double, replaced at
@@ -642,7 +645,8 @@ fn each_member_is_judged_under_its_own_harness_routing() {
 /// moves with the member's judge configuration, its llmlint config, a rule in a
 /// file that config includes, a plugin pin, and the resolved persona — and not
 /// with the input, nor with anything another member of the graph changes. It
-/// makes no harness call, starts no judge, and records no run.
+/// makes no harness call, starts no judge, and records no run: what it runs is
+/// `oneharness config` and `llmlint fingerprint --judgment`.
 #[test]
 fn the_bar_fingerprint_moves_exactly_when_the_bar_does() {
     let workspace = workspace();
@@ -656,6 +660,13 @@ fn the_bar_fingerprint_moves_exactly_when_the_bar_does() {
     assert!(
         !argvs.is_empty() && argvs.iter().all(|argv| argv[0] == "fingerprint"),
         "a fingerprint started a judge: {argvs:?}"
+    );
+    assert!(
+        argvs
+            .iter()
+            .filter(|argv| argv.iter().all(|arg| arg != "--help"))
+            .all(|argv| argv[1] == "--judgment"),
+        "the llmlint judge was not asked for its judgment digest: {argvs:?}"
     );
     assert_eq!(
         std::fs::read_dir(workspace.state()).expect("state").count(),
@@ -829,17 +840,22 @@ fn the_bar_fingerprint_moves_exactly_when_the_bar_does() {
         "an edited persona file",
         fingerprint(&workspace, "planner", &["--persona", "./strict.yaml"]),
     );
+    moved(
+        "the model the graph names for the member's judge",
+        fingerprint(
+            &workspace,
+            "planner",
+            &["--set", "members.planner.judge.0.model=judge-graph-model"],
+        ),
+    );
     restore_then(
         &workspace,
-        "reviewer.judge.toml",
-        "\n# rerouted\n",
+        "llmlint.yml",
+        "  - id: no-xxx\n    forbid: XXX\n",
         |digest| {
-            moved("the member's judge routing", digest);
+            moved("the llmlint config", digest);
         },
     );
-    restore_then(&workspace, "llmlint.yml", "\n# tightened\n", |digest| {
-        moved("the llmlint config", digest);
-    });
     restore_then(
         &workspace,
         "rules/plan-rules.yml",
@@ -867,10 +883,11 @@ fn the_bar_fingerprint_moves_exactly_when_the_bar_does() {
         fingerprint(&workspace, "planner", &[]),
     );
     workspace.graph(&graph);
-    restore_then(&workspace, "extra-llmlint.yml", "# stricter\n", |digest| {
+    let stricter = "plugins:\n  - https://example.com/llmlint/strict.yml@1\n";
+    restore_then(&workspace, "extra-llmlint.yml", stricter, |digest| {
         moved("a second llmlint config", digest);
     });
-    restore_then(&workspace, "short-llmlint.yml", "# stricter\n", |digest| {
+    restore_then(&workspace, "short-llmlint.yml", stricter, |digest| {
         moved("a config named by an attached -c", digest);
     });
     restore_then(&workspace, "prompt.md", "Cite the line.\n", |digest| {
@@ -990,6 +1007,304 @@ fn the_bar_fingerprint_moves_exactly_when_the_bar_does() {
     );
     workspace.write("llmlint.yml", &config);
     assert_eq!(fingerprint(&workspace, "planner", &[]), base, "restored");
+}
+
+/// The reviewer's routing, with some of everything a routing says: an
+/// `extends` parent, a chain of a variant identity and a second harness, a
+/// billing, an environment it withholds, and a comment. `{settings}` is where a
+/// journey adds a top-level setting.
+const ROUTED_JUDGE: &str = concat!(
+    "# The reviewer's routing.\n",
+    "extends = \"./reviewer.parent.toml\"\n",
+    "run_mode = \"fallback\"\n",
+    "harnesses = [\"claude-code:work\", \"codex\"]\n",
+    "{settings}",
+    "\n[harness.claude-code.variant.work]\n",
+    "billing = \"subscription\"\n",
+    "unset_env = [\"ANTHROPIC_API_KEY\"]\n",
+);
+
+/// The parent [`ROUTED_JUDGE`] extends: routing alone — an account's
+/// environment and one more variable that variant withholds.
+const ROUTED_PARENT: &str = concat!(
+    "[harness.codex.variant.work]\n",
+    "unset_env = [\"OPENAI_API_KEY\"]\n",
+    "\n[env]\n",
+    "REVIEW_ACCOUNT = \"team\"\n",
+);
+
+/// A review stays valid across every change to how its judge is *routed*, and
+/// is voided by every change to what the judge is asked or the settings that
+/// can change its answer. `--bar-fingerprint` is unchanged by added
+/// `unset_env` entries, a changed `billing`, a variant the chain never
+/// reaches, a reordered chain, an edited comment, a routing change made only
+/// in an `extends` parent, and the version the llmlint judge reports; it moves
+/// with a judge candidate's `model`, `mode`, `allowed_tools` and reasoning
+/// effort, the persona's text, `required_skills`, and the llmlint judge's
+/// `--judgment` answer. A judge-only run's settle and verdict carry the digest
+/// it prints.
+#[test]
+fn the_bar_fingerprint_follows_what_a_judge_is_asked_and_not_how_it_is_routed() {
+    let workspace = workspace();
+    let judged = fingerprint(&workspace, "planner", &[]);
+    let run = judge(&workspace, "planner", "plan.md", &[]);
+    run.expect_code(0);
+    assert_eq!(settled(&run)["bar_fingerprint"], judged.as_str());
+    assert_eq!(verdict(&run, "planner")["bar_fingerprint"], judged.as_str());
+
+    let routed = |settings: &str| ROUTED_JUDGE.replace("{settings}", settings);
+    workspace.write("reviewer.parent.toml", ROUTED_PARENT);
+    workspace.write("reviewer.judge.toml", &routed(""));
+    let base = fingerprint(&workspace, "planner", &[]);
+
+    // How the judge is routed: each edit alone, undone before the next.
+    for (what, file, from, to) in [
+        (
+            "added unset_env entries",
+            "reviewer.judge.toml",
+            "[\"ANTHROPIC_API_KEY\"]",
+            "[\"ANTHROPIC_API_KEY\", \"ANTHROPIC_AUTH_TOKEN\", \"AWS_PROFILE\"]",
+        ),
+        (
+            "a changed billing",
+            "reviewer.judge.toml",
+            "billing = \"subscription\"",
+            "billing = \"api-key\"",
+        ),
+        (
+            "a variant the chain does not reach",
+            "reviewer.judge.toml",
+            "\n[harness.claude-code.variant.work]",
+            "\n[harness.claude-code.variant.spare]\nmodel = \"spare-model\"\n\
+             reasoning = \"high\"\n\n[harness.claude-code.variant.work]",
+        ),
+        (
+            "a reordered chain",
+            "reviewer.judge.toml",
+            "[\"claude-code:work\", \"codex\"]",
+            "[\"codex\", \"claude-code:work\"]",
+        ),
+        (
+            "an edited comment",
+            "reviewer.judge.toml",
+            "# The reviewer's routing.",
+            "# Routed through the team's work account,\n# then codex.",
+        ),
+        (
+            "the extends parent's account",
+            "reviewer.parent.toml",
+            "REVIEW_ACCOUNT = \"team\"",
+            "REVIEW_ACCOUNT = \"personal\"\nREVIEW_REGION = \"eu\"",
+        ),
+        (
+            "the extends parent's withheld environment",
+            "reviewer.parent.toml",
+            "[\"OPENAI_API_KEY\"]",
+            "[\"OPENAI_API_KEY\", \"OPENAI_ORG_ID\"]",
+        ),
+    ] {
+        let original = workspace.read(file);
+        assert!(original.contains(from), "{what}: {file} has no {from:?}");
+        workspace.write(file, &original.replace(from, to));
+        assert_eq!(fingerprint(&workspace, "planner", &[]), base, "{what}");
+        workspace.write(file, &original);
+    }
+    assert_eq!(
+        fingerprint(
+            &workspace,
+            "planner",
+            &["--set", "env.FAKE_LLMLINT_VERSION=0.9.99"]
+        ),
+        base,
+        "the version the llmlint judge reports"
+    );
+
+    // What the judge is asked, and what can change its answer.
+    let mut seen = vec![base.clone()];
+    let mut moved = |what: &str, digest: String| {
+        assert!(!seen.contains(&digest), "{what} did not move the bar");
+        seen.push(digest);
+    };
+    for (what, setting) in [
+        ("a candidate's model", "model = \"judge-model\"\n"),
+        ("a candidate's mode", "mode = \"read-only\"\n"),
+        (
+            "a candidate's allowed_tools",
+            "allowed_tools = [\"Read\"]\n",
+        ),
+        ("a candidate's reasoning effort", "reasoning = \"high\"\n"),
+    ] {
+        workspace.write("reviewer.judge.toml", &routed(setting));
+        moved(what, fingerprint(&workspace, "planner", &[]));
+    }
+    workspace.write("reviewer.judge.toml", &routed(""));
+    moved("a model the routing's variant names", {
+        let original = workspace.read("reviewer.judge.toml");
+        workspace.write(
+            "reviewer.judge.toml",
+            &original.replace(
+                "billing = \"subscription\"",
+                "billing = \"subscription\"\nmodel = \"work-model\"",
+            ),
+        );
+        let digest = fingerprint(&workspace, "planner", &[]);
+        workspace.write("reviewer.judge.toml", &original);
+        digest
+    });
+    let strict = fingerprint(&workspace, "planner", &["--persona", "./strict.yaml"]);
+    moved("another persona", strict.clone());
+    let persona = workspace.read("strict.yaml");
+    workspace.write(
+        "strict.yaml",
+        &persona.replace("burned before", "burned twice"),
+    );
+    moved(
+        "the persona's text",
+        fingerprint(&workspace, "planner", &["--persona", "./strict.yaml"]),
+    );
+    workspace.write("strict.yaml", &persona);
+    assert_eq!(
+        fingerprint(&workspace, "planner", &["--set", "version=13"]),
+        base,
+        "the schema version required_skills needs"
+    );
+    moved(
+        "required_skills",
+        fingerprint(
+            &workspace,
+            "planner",
+            &[
+                "--set",
+                "version=13",
+                "--set",
+                r#"members.planner.required_skills=["run-e2e"]"#,
+            ],
+        ),
+    );
+    let rules = workspace.read("rules/plan-rules.yml");
+    workspace.write("rules/plan-rules.yml", &rules.replace("TBD", "TBC"));
+    moved(
+        "the llmlint judge's --judgment answer",
+        fingerprint(&workspace, "planner", &[]),
+    );
+    workspace.write("rules/plan-rules.yml", &rules);
+    assert_eq!(fingerprint(&workspace, "planner", &[]), base, "restored");
+}
+
+/// A harness judge's settings are the ones its run would get: an
+/// `ONEHARNESS_MODEL` or `ONEHARNESS_REASONING` the graph's `env:` gives its
+/// members beats the one this process inherited, and the digest follows that
+/// effective value, not the ambient one. And the settings are asked of the
+/// same `oneharness` the judge run spawns — the one `ONEAGENTGRAPH_ONEHARNESS_BIN`
+/// names — so a binary that is not there is a bar not digested, as it is a
+/// judge that never runs.
+#[test]
+fn a_judges_effective_settings_are_asked_of_the_oneharness_its_run_spawns() {
+    let workspace = workspace();
+    let base = fingerprint(&workspace, "planner", &[]);
+    let fingerprint_with = |extra: &[&str], env: &[(&str, &str)]| {
+        let mut args = vec![
+            "run",
+            "./graph.yaml",
+            "--judge-only",
+            "--member",
+            "planner",
+            "--bar-fingerprint",
+        ];
+        args.extend_from_slice(extra);
+        let run = workspace.run_with(&args, env);
+        run.expect_code(0);
+        run.stdout.trim().to_string()
+    };
+    for variable in ["ONEHARNESS_MODEL", "ONEHARNESS_REASONING"] {
+        let value = |v: &str| {
+            if variable == "ONEHARNESS_MODEL" {
+                format!("{v}-model")
+            } else {
+                v.to_string()
+            }
+        };
+        let (low, high) = (value("low"), value("high"));
+        // Inherited alone, the ambient value is the effective one.
+        let ambient_low = fingerprint_with(&[], &[(variable, &low)]);
+        let ambient_high = fingerprint_with(&[], &[(variable, &high)]);
+        assert_ne!(ambient_low, base, "{variable} inherited");
+        assert_ne!(ambient_low, ambient_high, "{variable} inherited");
+        // The graph's own value beats whichever one this process inherited.
+        let set = format!("env.{variable}={high}");
+        let graph_over_low = fingerprint_with(&["--set", &set], &[(variable, &low)]);
+        let graph_over_high = fingerprint_with(&["--set", &set], &[(variable, &high)]);
+        assert_eq!(
+            graph_over_low, ambient_high,
+            "{variable}: the graph's value"
+        );
+        assert_eq!(
+            graph_over_high, ambient_high,
+            "{variable}: the graph's value"
+        );
+    }
+
+    let missing = workspace.at("no-such-oneharness").display().to_string();
+    let bin = [("ONEAGENTGRAPH_ONEHARNESS_BIN", missing.as_str())];
+    let refused = workspace.run_with(
+        &[
+            "run",
+            "./graph.yaml",
+            "--judge-only",
+            "--member",
+            "planner",
+            "--bar-fingerprint",
+        ],
+        &bin,
+    );
+    refused.expect_code(2);
+    assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+    assert!(
+        refused.stderr.contains("judge entry 1") && refused.stderr.contains(&missing),
+        "{}",
+        refused.stderr
+    );
+    let unjudged = workspace.run_with(
+        &[
+            "run",
+            "./graph.yaml",
+            "--judge-only",
+            "--member",
+            "planner",
+            "--input",
+            "plan.md",
+        ],
+        &bin,
+    );
+    unjudged.expect_code(2);
+    assert!(unjudged.stderr.contains(&missing), "{}", unjudged.stderr);
+}
+
+/// A llmlint whose `fingerprint` has no `--judgment` is a bar that cannot be
+/// digested: exit 2, naming the judge entry and the llmlint release that
+/// carries the flag.
+#[test]
+fn an_llmlint_without_judgment_is_refused_naming_the_release_it_needs() {
+    let workspace = workspace();
+    let refused = workspace.run(&[
+        "run",
+        "./graph.yaml",
+        "--judge-only",
+        "--member",
+        "planner",
+        "--bar-fingerprint",
+        "--set",
+        "env.FAKE_LLMLINT_FINGERPRINT=no-judgment",
+    ]);
+    refused.expect_code(2);
+    assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+    assert!(
+        refused.stderr.contains("judge entry 2")
+            && refused.stderr.contains("--judgment")
+            && refused.stderr.contains("llmlint 0.4.17"),
+        "{}",
+        refused.stderr
+    );
 }
 
 /// `--artifact` replaces the artifacts the bar names, and beats onejudge's own
@@ -1229,7 +1544,10 @@ fn an_llmlint_judge_is_fingerprinted_from_its_members_own_directory() {
         "{probe:?}"
     );
     let caller = workspace.read("llmlint.yml");
-    workspace.write("llmlint.yml", &format!("{caller}# the caller's own\n"));
+    workspace.write(
+        "llmlint.yml",
+        &format!("{caller}  - id: the-callers-own\n    forbid: CALLER\n"),
+    );
     assert_eq!(
         fingerprint(&workspace, "scoped", &[]),
         base,
@@ -1237,7 +1555,10 @@ fn an_llmlint_judge_is_fingerprinted_from_its_members_own_directory() {
     );
     workspace.write("llmlint.yml", &caller);
     let own = workspace.read("scoped/llmlint.yml");
-    workspace.write("scoped/llmlint.yml", &format!("{own}# tightened\n"));
+    workspace.write(
+        "scoped/llmlint.yml",
+        &format!("{own}  - id: no-fixme\n    forbid: FIXME\n"),
+    );
     assert_ne!(
         fingerprint(&workspace, "scoped", &[]),
         base,

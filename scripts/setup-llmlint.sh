@@ -43,9 +43,11 @@ set -uo pipefail
 # lint-llm-validate` runs with no model call (0.3.17), bundles config_lint v1.2
 # so `line_localizable_rules_require_attribution` is enforced (0.3.23), and prints
 # `llmlint fingerprint`, the judge digest the cached `lint-llm-diff` target keys
-# on, while refusing a judge reply that leaves a selected rule unanswered (0.4.11).
+# on, while refusing a judge reply that leaves a selected rule unanswered (0.4.11),
+# and `llmlint fingerprint --judgment`, the digest `--bar-fingerprint` takes of an
+# llmlint judge, which tests/judged-lint/judge_bar.rs drives (0.4.17).
 # tests/judged-lint/lint_llm_diff.rs drives the installed release end to end.
-readonly LLMLINT_MIN="0.4.11"
+readonly LLMLINT_MIN="0.4.17"
 readonly BIN_DIR="$HOME/.local/bin"
 
 log() { printf 'setup-llmlint: %s\n' "$*" >&2; }
