@@ -1244,6 +1244,32 @@ fn a_judges_effective_settings_are_asked_of_the_oneharness_its_run_spawns() {
         );
     }
 
+    // A judge config oneharness itself refuses is a bar not digested, naming
+    // the judge entry and what oneharness said.
+    let routing = workspace.read("reviewer.judge.toml");
+    workspace.write(
+        "reviewer.judge.toml",
+        &format!("{routing}\n[harness.claude-code]\nno_such_setting = true\n"),
+    );
+    let refused = workspace.run(&[
+        "run",
+        "./graph.yaml",
+        "--judge-only",
+        "--member",
+        "planner",
+        "--bar-fingerprint",
+    ]);
+    refused.expect_code(2);
+    assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+    assert!(
+        refused.stderr.contains("judge entry 1")
+            && refused.stderr.contains("config --format json` failed")
+            && refused.stderr.contains("no_such_setting"),
+        "{}",
+        refused.stderr
+    );
+    workspace.write("reviewer.judge.toml", &routing);
+
     let missing = workspace.at("no-such-oneharness").display().to_string();
     let bin = [("ONEAGENTGRAPH_ONEHARNESS_BIN", missing.as_str())];
     let refused = workspace.run_with(
