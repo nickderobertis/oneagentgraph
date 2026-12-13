@@ -1185,8 +1185,9 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
         }));
         return Answered::Yes;
     }
-    // Reasoning can precede a zero-work refusal. Tool activity cannot: core's
-    // RunWork correctly stops a fallback chain once the candidate used a tool.
+    // Reasoning can precede a zero-work refusal when its assistant frame
+    // explicitly reports zero usage. Missing accounting is conservatively work
+    // in core 0.43.1, as is tool activity, so neither may stand in for this refusal.
     if let Some(marker) = sentinel_path(prompt, "activity-fallback") {
         match std::fs::OpenOptions::new()
             .write(true)
@@ -1195,7 +1196,10 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
         {
             Ok(_) => {
                 emit(&json!({"type":"assistant", "session_id":session,
-                "message":{"role":"assistant","content":[
+                "message":{"role":"assistant","usage":{
+                    "input_tokens":0,"output_tokens":0,
+                    "cache_read_input_tokens":0,"cache_creation_input_tokens":0
+                },"content":[
                     {"type":"thinking","thinking":"Considering the request before quota refused it."}
                 ]}}));
                 emit(&json!({
