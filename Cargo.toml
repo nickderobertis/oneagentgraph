@@ -545,7 +545,9 @@ test-doubles = []
 # later turns in the session its first turn started — below it a sealed
 # member's second worker turn fails "No conversation found". It still names
 # `oneharness` 0.37.0 as the CLI it spawns, so the `justfile` pin stays.
-onejudge = { version = "0.29.2", features = ["cli"] }
+# 0.29.3 moves with core 0.43.1 so both member kinds classify resumed
+# no-work quota refusals with the repaired engine and can continue fallback.
+onejudge = { version = "0.29.3", features = ["cli"] }
 # llmlint: ignore-end[changed_behavior_has_e2e]
 # The typed message bus, linked rather than restated — the *generic* core alone.
 # The envelope's shape, the filter grammar, the payload bounds and redaction, the
@@ -793,7 +795,10 @@ schemars = { version = "1", features = ["preserve_order"] }
 # in its live area started. Its 0.42.0 break refuses a domain read from outside
 # the domain; nothing this crate calls changed, and `EventSink`, `run_supervised`
 # and `ProcessSupervisor` are as they were.
-oneharness-core = "0.42.1"
+# 0.43.1 moves with onejudge 0.29.3 to keep one repaired classifier on both
+# run paths. This is a breaking core type transition: config::DomainName and
+# sealed::Seal::keep's SealedRef return value now belong to core 0.43.
+oneharness-core = "0.43.1"
 clap = { version = "4.6", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps JSON object keys in insertion order, so a re-serialized
