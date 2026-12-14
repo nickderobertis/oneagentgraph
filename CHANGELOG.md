@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.1](https://github.com/nickderobertis/oneagentgraph/compare/v0.21.0...v0.21.1) - 2026-12-14
+
+### Fixed
+
+- *(judge-only)* adopt the onejudge that presents judged documents as the material under evaluation ([#348](https://github.com/nickderobertis/oneagentgraph/pull/348))
+
 ## [0.21.0](https://github.com/nickderobertis/oneagentgraph/compare/v0.20.1...v0.21.0) - 2026-12-13
 
 ### Fixed
