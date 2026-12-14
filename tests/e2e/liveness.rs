@@ -779,9 +779,11 @@ fn a_live_member_publishes_a_heartbeat_while_its_turn_runs() {
 /// member whose liveness this supervisor could not confirm inside the deadline
 /// is declared dead, whatever it was publishing.
 ///
-/// The deadline is set below the refresh cadence to reach the rule, which is
-/// exactly why the production default is far above it: at the cadence itself,
-/// the margin reaps healthy members under the load this crate creates.
+/// Stop the heartbeat through the member's existing fixture rather than relying
+/// on a deadline below the refresh cadence: the watchdog and refresh both wake
+/// every 500 ms, so their phase can keep every observation inside even a 50 ms
+/// deadline until the provider times out. A stopped beat makes the missing
+/// liveness confirmation deterministic for this two-party member.
 ///
 /// The turn hangs rather than completing, so the watchdog is the only thing that
 /// can end this member — which is what makes the `cancelled` cause an assertion
@@ -790,6 +792,7 @@ fn a_live_member_publishes_a_heartbeat_while_its_turn_runs() {
 #[test]
 fn the_heartbeat_rule_condemns_a_member_whose_liveness_cannot_be_confirmed() {
     let workspace = Workspace::new();
+    let stop = workspace.write("stop-beating", "now");
     let env = vec![
         ("ONEAGENTGRAPH_HEARTBEAT_TIMEOUT", "0.05".to_string()),
         // Wide, so the rule that fires is the heartbeat and not this one.
@@ -800,7 +803,10 @@ fn the_heartbeat_rule_condemns_a_member_whose_liveness_cannot_be_confirmed() {
             "run",
             "./graph.yaml",
             "--task",
-            "fake:hang against too tight a margin",
+            &format!(
+                "fake:hang oneagentgraph-fixture:stop-heartbeat={}",
+                stop.display()
+            ),
             "--dir",
             &workspace.dir().display().to_string(),
         ],
@@ -811,6 +817,11 @@ fn the_heartbeat_rule_condemns_a_member_whose_liveness_cannot_be_confirmed() {
     assert_eq!(died.len(), 1, "{:?}", run.kinds());
     assert_eq!(died[0]["payload"]["rule"], serde_json::json!("heartbeat"));
     assert_eq!(died[0]["payload"]["cause"], serde_json::json!("cancelled"));
+    assert!(
+        workspace.at("stop-beating.entered").is_file(),
+        "the member was condemned before its heartbeat stopped: {}",
+        died[0]["payload"]
+    );
 }
 
 /// **A turn loop held past the heartbeat bound does not condemn a live member**
