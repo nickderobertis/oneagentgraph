@@ -800,7 +800,15 @@ schemars = { version = "1", features = ["preserve_order"] }
 # 0.43.1 moves with onejudge 0.29.3 to keep one repaired classifier on both
 # run paths. This is a breaking core type transition: config::DomainName and
 # sealed::Seal::keep's SealedRef return value now belong to core 0.43.
-oneharness-core = "0.43.1"
+# **0.43.4 is the floor this crate takes**, still inside onejudge 0.30.0's
+# `^0.43.1`, so the graph keeps one core. It is taken for the domain file it
+# reads: from it a confidentiality domain may declare `network`, which below it
+# is a `deny_unknown_fields` refusal, so `validate` and `run` refuse every
+# sealed role extending such a domain before any member starts. It is also the
+# core that runs a configured Codex variant on its stored login. Nothing this
+# crate calls changed, and the `justfile`'s `oneharness` CLI pin stays where
+# onejudge names it.
+oneharness-core = "0.43.4"
 clap = { version = "4.6", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps JSON object keys in insertion order, so a re-serialized
