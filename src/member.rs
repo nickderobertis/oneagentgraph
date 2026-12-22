@@ -534,7 +534,7 @@ impl Bounds {
 /// call it is dressed up as.
 ///
 /// **A message event resets this clock; a token-level stream does not, because
-/// nothing delivers one here.** Re-read on 2026-12-14 against the two engines
+/// nothing delivers one here.** Re-read on 2026-12-22 against the two engines
 /// this crate links. The stamp is a date rather than a release of this crate on
 /// purpose: it records when the upstream channels were last actually read,
 /// which a version bumped by the release automation would silently claim on
@@ -544,7 +544,7 @@ impl Bounds {
 /// holds each against `Cargo.toml`. It is named in prose rather than linked
 /// because it is a `#[cfg(test)]` item, which rustdoc cannot resolve:
 ///
-/// * `oneharness_core` 0.43.1 delivers a streaming run's events to an
+/// * `oneharness_core` 0.43.4 delivers a streaming run's events to an
 ///   `EventSink` as `ActionEvent`s whose `kind` is `tool_call`, `tool_result`,
 ///   `message` (the agent's own text, in `output`) or `reasoning`; a buffered
 ///   run delivers no event, only each candidate's `run_began`. A `message`
