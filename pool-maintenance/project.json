@@ -7,7 +7,7 @@
   "targets": {
     "bootstrap": { "command": "just _ensure-prune-superseded" },
     "budgets-release": {
-      "command": "npx --no-install onebudgetspec check pool-maintenance/budgets.yaml --label host",
+      "command": "npx --no-install onebudgetspec check pool-maintenance/budgets.yaml --label host --save-results budget-reports/pool-maintenance.json",
       "cache": false
     }
   }

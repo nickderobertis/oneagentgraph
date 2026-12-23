@@ -11,6 +11,9 @@
 /npm/dist
 /dist
 /wheels
+# Each budget check's saved report (`--save-results`), uploaded by its CI job for
+# the budget-results job to collect; `.github/budget-wiring.mjs` lists them.
+/budget-reports
 # Coverage instrumentation writes these wherever an instrumented binary happens
 # to run. They are raw counter dumps, never sources.
 *.profraw
