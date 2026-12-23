@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { workflows, resolveRun, triggered, digest, root, render } from '../workflow-graph.mjs';
-import { audit, auditCollector, repository, sources, collector } from '../budget-wiring.mjs';
+import { audit, auditCollector, repository, recipesOf, sources, collector } from '../budget-wiring.mjs';
 const policyScript=resolve(root,'.github/macos-policy.mjs');
 const required=['changes','cross (macos-26)','cross (windows-latest)','deny','gate','install (macos-latest)','install (ubuntu-latest)','install (windows-latest)','llmlint','msrv','pr-title','visual-docs / report (x86_64, shots/current, shots/verify, Visual docs)','wheel'];
 const classes=[
@@ -183,6 +183,8 @@ test('automatic callers cannot opt into the manual Mac diagnostic',()=>{
 test('every budget CI measures saves its report, and its job uploads it after a failure too',()=>{
  const repo=repository();
  assert.deepEqual(audit(repo),[]);
+ const justfile=recipesOf('check: fmt-check lint\n    @bash scripts/nx.sh run-many -t check\n\nx := "1"\n# a comment\nother:\n    @echo other\n');
+ assert.deepEqual([...justfile.entries()],[['check','    @bash scripts/nx.sh run-many -t check\n\n'],['other','    @echo other\n\n']]);
  const ci=repo=>repo.workflows.find(w=>w.path===collector.workflow).doc.jobs;
  const upload=(jobs,job)=>jobs[job].steps.find(step=>step.with?.name===`budget-check-results-${job}`);
  const planted=(mutate,pattern,list=sources)=>{
@@ -200,6 +202,9 @@ test('every budget CI measures saves its report, and its job uploads it after a 
  planted(r=>{upload(ci(r),'sweep').with.path='other/';},/sweep's budget-check-results-sweep upload does not hold/);
  planted(r=>{ci(r).nightly={'runs-on':'ubuntu-latest',steps:[{run:'just check'}]};},/ci\.yml:nightly runs github-workflows:budgets but the list does not name it/);
  planted(()=>sources.map(entry=>({...entry,elsewhere:undefined})),/release\.yml:test runs github-workflows:budgets outside .* gives no reason/);
+ planted(r=>{r.targets['pool-maintenance:budgets-release'].command=r.targets['pool-maintenance:budgets-release'].command.replace('pool-maintenance/budgets.yaml','other/budgets.yaml');},/pool-maintenance:budgets-release does not check pool-maintenance\/budgets\.yaml/);
+ planted(r=>{r.recipes.set('pool-maintenance-budget','    @echo nothing\n');},/just pool-maintenance-budget no longer reaches pool-maintenance:budgets-release/);
+ planted(r=>{r.targets['github-workflows:check'].dependsOn=['lint'];},/just check no longer reaches github-workflows:budgets/);
  planted(r=>{r.targets['pool-maintenance:budgets-release'].command+=' --label release';},/selects --label release, so it does not measure oneagentgraph-pool-maintenance-seconds/);
  // A cached target naming its report restores it, and a budget CI does not
  // measure needs only its reason.

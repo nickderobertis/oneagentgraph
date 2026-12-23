@@ -46,22 +46,82 @@ export const sources = [
 const jsonc = text => JSON.parse(text.replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (match, string) => string ?? ''));
 const fixtureDirs = new Set(['fixture', 'fixtures', '__fixtures__', 'testdata', 'conformance']);
 
+// Each file is external input to this check, so every field it reads is checked
+// for the shape it is read as before the audit sees it.
+function expect(condition, where, what) { if (!condition) throw Error(`${where}: ${what}`); }
+const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+function budgetsOf(path, doc) {
+  expect(object(doc) && Array.isArray(doc.budgets), path, 'holds no budgets list');
+  return doc.budgets.map((budget, index) => {
+    expect(object(budget) && typeof budget.id === 'string' && budget.id, `${path} budget ${index}`, 'has no string id');
+    expect(budget.labels === undefined || strings(budget.labels), `${path} ${budget.id}`, 'labels must be a list of strings');
+    return {id: budget.id, labels: budget.labels ?? []};
+  });
+}
+function targetOf(where, spec) {
+  expect(object(spec), where, 'is not an object');
+  expect(spec.command === undefined || typeof spec.command === 'string', where, 'command must be a string');
+  expect(spec.cache === undefined || typeof spec.cache === 'boolean', where, 'cache must be a boolean');
+  expect(spec.outputs === undefined || strings(spec.outputs), where, 'outputs must be a list of strings');
+  expect(spec.dependsOn === undefined || (Array.isArray(spec.dependsOn) && spec.dependsOn.every(dep => typeof dep === 'string' || (object(dep) && typeof dep.target === 'string'))), where, 'dependsOn must list target names or {target} objects');
+  return spec;
+}
+
+// Each recipe's body, by name: the indented lines under its header.
+export function recipesOf(justfile) {
+  const recipes = new Map();
+  let current = null;
+  for (const line of justfile.split('\n')) {
+    const header = /^@?([A-Za-z0-9_-]+)(?:\s[^:\n]*)?:(?!=)/.exec(line);
+    if (header) { current = header[1]; recipes.set(current, ''); }
+    else if (/^\S/.test(line)) current = null;
+    else if (current) recipes.set(current, `${recipes.get(current)}${line}\n`);
+  }
+  return recipes;
+}
+
 // Everything `audit` compares the list with, read from this checkout.
 export function repository() {
   const tracked = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], {cwd: root, encoding: 'utf8'}).trim().split('\n');
-  const yaml = path => parse(readFileSync(join(root, path), 'utf8'));
+  const own = path => !path.split('/').includes('node_modules');
   const budgetFiles = Object.fromEntries(tracked
-    .filter(path => basename(path) === 'budgets.yaml' && !path.split('/').some(dir => fixtureDirs.has(dir)) && !path.split('/').includes('node_modules'))
-    .map(path => [path, (yaml(path).budgets ?? []).map(budget => ({id: budget.id, labels: budget.labels ?? []}))]));
-  const defaults = JSON.parse(readFileSync(join(root, 'nx.json'), 'utf8')).targetDefaults ?? {};
+    .filter(path => own(path) && basename(path) === 'budgets.yaml' && !path.split('/').some(dir => fixtureDirs.has(dir)))
+    .map(path => [path, budgetsOf(path, parse(readFileSync(join(root, path), 'utf8')))]));
+  const nx = JSON.parse(readFileSync(join(root, 'nx.json'), 'utf8'));
+  const defaults = nx.targetDefaults ?? {};
+  expect(object(defaults), 'nx.json', 'targetDefaults must be an object');
+  for (const [name, spec] of Object.entries(defaults)) targetOf(`nx.json targetDefaults.${name}`, spec);
   const targets = {};
-  for (const path of tracked.filter(path => basename(path) === 'project.json' && !path.split('/').includes('node_modules'))) {
+  for (const path of tracked.filter(path => own(path) && basename(path) === 'project.json')) {
     const project = jsonc(readFileSync(join(root, path), 'utf8'));
-    for (const [name, spec] of Object.entries(project.targets ?? {})) targets[`${project.name}:${name}`] = {...defaults[name], ...spec};
+    expect(object(project) && typeof project.name === 'string' && project.name, path, 'names no project');
+    expect(project.targets === undefined || object(project.targets), path, 'targets must be an object');
+    for (const [name, spec] of Object.entries(project.targets ?? {})) targets[`${project.name}:${name}`] = {...defaults[name], ...targetOf(`${path} ${name}`, spec)};
   }
-  const justfile = readFileSync(join(root, 'justfile'), 'utf8');
-  const recipes = new Set([...justfile.matchAll(/^@?([A-Za-z0-9_-]+)(?:\s[^:\n]*)?:(?!=)/gm)].map(match => match[1]));
-  return {budgetFiles, workflows: workflows(), targets, recipes};
+  return {budgetFiles, workflows: workflows(), targets, recipes: recipesOf(readFileSync(join(root, 'justfile'), 'utf8'))};
+}
+
+// Whether a recipe's body runs `target`: an Nx target it names, by
+// `run project:target` or `-t name`, or one of theirs depends on it.
+function reaches(body, target, targets) {
+  const queue = [...body.matchAll(/\brun\s+([\w-]+:[\w-]+)/g)].map(match => match[1]);
+  for (const [, names] of body.matchAll(/(?:^|\s)-t\s+(\w[\w-]*(?:\s+\w[\w-]*)*)/g)) {
+    for (const name of names.split(/\s+/)) queue.push(...Object.keys(targets).filter(key => key.endsWith(`:${name}`)));
+  }
+  const seen = new Set();
+  while (queue.length) {
+    const key = queue.pop();
+    if (key === target) return true;
+    if (seen.has(key) || !targets[key]) continue;
+    seen.add(key);
+    const project = key.slice(0, key.indexOf(':'));
+    for (const dep of targets[key].dependsOn ?? []) {
+      const name = typeof dep === 'string' ? dep : (dep.projects === undefined ? dep.target : null);
+      if (name && !name.startsWith('^')) queue.push(`${project}:${name}`);
+    }
+  }
+  return false;
 }
 
 const invokes = (run, recipe) => new RegExp(`(^|[\\s;&|(])just\\s+${recipe.replace(/[-]/g, '\\-')}(?=$|[\\s;&|)])`, 'm').test(run ?? '');
@@ -96,6 +156,7 @@ export function audit({budgetFiles, workflows: docs, targets, recipes}, list = s
     const target = targets[entry.target];
     if (!target) { problems.push(`${entry.file}'s target ${entry.target} does not exist`); continue; }
     const command = String(target.command ?? '');
+    if (!command.split(/\s+/).includes(entry.file)) problems.push(`${entry.target} does not check ${entry.file}`);
     if (!command.includes(`--save-results ${entry.report}`)) problems.push(`${entry.target} no longer saves its report to ${entry.report}`);
     for (const label of [...command.matchAll(/--label\s+(\S+)/g)].map(match => match[1])) {
       for (const id of measured) if (!held.find(budget => budget.id === id).labels.includes(label)) problems.push(`${entry.target} selects --label ${label}, so it does not measure ${id}`);
@@ -103,7 +164,10 @@ export function audit({budgetFiles, workflows: docs, targets, recipes}, list = s
     if (target.cache === true && !(target.outputs ?? []).some(output => `${entry.report}/`.startsWith(`${output.replace('{workspaceRoot}/', '').replace(/\/$/, '')}/`))) {
       problems.push(`${entry.target} is cached by Nx but its outputs do not name ${entry.report}, so a cached run would not restore it`);
     }
-    for (const recipe of entry.recipes ?? []) if (!recipes.has(recipe)) problems.push(`the justfile has no recipe ${recipe} for ${entry.target}`);
+    for (const recipe of entry.recipes ?? []) {
+      if (!recipes.has(recipe)) problems.push(`the justfile has no recipe ${recipe} for ${entry.target}`);
+      else if (!reaches(recipes.get(recipe), entry.target, targets)) problems.push(`just ${recipe} no longer reaches ${entry.target}`);
+    }
     const found = runners(docs, entry.recipes ?? []);
     const collected = new Set([...found.keys()].filter(key => key.startsWith(`${collector.workflow}:`)).map(key => key.slice(collector.workflow.length + 1)));
     for (const job of collected) if (!entry.jobs.includes(job)) problems.push(`${collector.workflow}:${job} runs ${entry.target} but the list does not name it`);
