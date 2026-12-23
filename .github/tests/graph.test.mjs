@@ -199,6 +199,10 @@ test('every budget CI measures saves its report, and its job uploads it after a 
  planted(r=>{r.targets['github-workflows:budgets'].cache=true;},/github-workflows:budgets is cached by Nx but its outputs do not name budget-reports\/github-workflows\.json/);
  planted(r=>{const jobs=ci(r);jobs.sweep.steps=jobs.sweep.steps.filter(step=>step!==upload(jobs,'sweep'));},/sweep does not upload budget-reports\/pool-maintenance\.json/);
  planted(r=>{delete upload(ci(r),'gate').if;},/gate's budget-check-results-gate upload is skipped after a failure/);
+ for(const condition of ['!always()','always() && success()','success()']) planted(r=>{upload(ci(r),'sweep').if=condition;},/sweep's budget-check-results-sweep upload is skipped after a failure/);
+ planted(r=>{r.targets['github-workflows:budgets'].command=r.targets['github-workflows:budgets'].command.replace('github-workflows.json','github-workflows.json.bak');},/github-workflows:budgets no longer saves its report/);
+ assert.throws(()=>audit((r=>{upload(ci(r),'gate').with.path=['budget-reports/'];return r;})(structuredClone(repo))),/a step with must map inputs to scalars/);
+ assert.throws(()=>audit((r=>{ci(r).gate.if=['always()'];return r;})(structuredClone(repo))),/if must be a scalar condition/);
  planted(r=>{upload(ci(r),'sweep').with.path='other/';},/sweep's budget-check-results-sweep upload does not hold/);
  planted(r=>{ci(r).nightly={'runs-on':'ubuntu-latest',steps:[{run:'just check'}]};},/ci\.yml:nightly runs github-workflows:budgets but the list does not name it/);
  planted(()=>sources.map(entry=>({...entry,elsewhere:undefined})),/release\.yml:test runs github-workflows:budgets outside .* gives no reason/);
@@ -224,7 +228,9 @@ test('budget-results collects after gate and sweep, whatever they did, and nothi
  };
  const action=jobs=>jobs['budget-results'].steps.find(step=>step.uses?.startsWith('nickderobertis/onebudgetspec-github-action@'));
  planted(jobs=>{jobs['budget-results'].needs=['gate'];},/does not run after sweep/);
- planted(jobs=>{jobs['budget-results'].if='success()';},/if: always\(\)/);
+ for(const condition of ['success()','always() && success()','!always()']) planted(jobs=>{jobs['budget-results'].if=condition;},/if: always\(\)/);
+ planted(jobs=>{jobs['budget-results'].if='${{ always() }}';delete jobs['budget-results'].needs;},/does not run after gate/);
+ assert.throws(()=>auditCollector((d=>{action(d.find(w=>w.path===collector.workflow).doc.jobs).with['collect-only']=['true'];return d;})(structuredClone(docs))),/scalars/);
  planted(jobs=>{jobs['budget-results'].permissions.contents='write';},/not contents: read, actions: read and pull-requests: write alone/);
  planted(jobs=>{jobs['budget-results'].permissions.checks='write';},/alone/);
  planted(jobs=>{jobs['budget-results'].steps.push({run:'just budgets'});},/runs a command of its own/);

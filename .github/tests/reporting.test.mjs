@@ -54,6 +54,15 @@ test('real reporters and SDK checker emit measurements and propagate a refused b
   assert.deepEqual(JSON.parse(accepted.stdout).map(result=>result.id),registration.budgets.map(budget=>budget.id));
   assert.ok(JSON.parse(accepted.stdout).every(result=>result.verdict==='within'));
   assert.deepEqual(saved('accepted.json').map(({id,actual,verdict})=>({id,actual,verdict})),JSON.parse(accepted.stdout).map(({id,actual,verdict})=>({id,actual,verdict})));
+  // The file named is the one checked: a second file holding one budget yields
+  // that budget alone. It sits beside the telemetry, which the tree digest the
+  // reporters hold that telemetry to leaves out, with its paths re-rooted there.
+  const [first]=registration.budgets;
+  const rooted=first.command.map(arg=>arg==='macos-budget.mjs'?'../macos-budget.mjs':arg==='.telemetry/macos-policy.json'?'macos-policy.json':arg);
+  writeFileSync(join(dir,'.github/.telemetry/one-budget.yaml'),stringify({...registration,budgets:[{...first,command:rooted}]}));
+  const named=run('node',['.github/check-budgets.mjs','.github/.telemetry/one-budget.yaml','--save-results','budget-reports/named.json']);
+  assert.equal(named.status,0,named.stderr);
+  assert.deepEqual(saved('named.json').map(({id,verdict})=>({id,verdict})),[{id:first.id,verdict:'within'}]);
   const usage=run('node',['.github/check-budgets.mjs']);
   assert.equal(usage.status,2);assert.match(usage.stderr,/usage: check-budgets\.mjs BUDGETS_FILE/);
   const unknown=run('node',['.github/check-budgets.mjs','.github/budgets.yaml','--save-result','x.json']);
