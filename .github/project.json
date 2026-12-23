@@ -41,7 +41,7 @@
       ]
     },
     "budgets": {
-      "command": "node .github/check-budgets.mjs",
+      "command": "node .github/check-budgets.mjs .github/budgets.yaml --save-results budget-reports/github-workflows.json",
       "dependsOn": [
         "test"
       ],

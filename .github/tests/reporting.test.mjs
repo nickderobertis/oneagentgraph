@@ -47,17 +47,34 @@ test('real reporters and SDK checker emit measurements and propagate a refused b
    const detail=JSON.parse(measurement.detail);
    assert.ok(detail.worst.length>0);assert.doesNotMatch(measurement.detail,/x86_64-apple-darwin/);assert.match(measurement.detail,/aarch64-apple-darwin/);
   }
-  const accepted=run('node',['.github/check-budgets.mjs']);
+  // The checker saves its whole report, whatever the verdicts, for CI to upload.
+  const saved=name=>JSON.parse(readFileSync(join(dir,'budget-reports',name),'utf8')).results;
+  const accepted=run('node',['.github/check-budgets.mjs','.github/budgets.yaml','--save-results','budget-reports/accepted.json']);
   assert.equal(accepted.status,0,accepted.stderr);
   assert.deepEqual(JSON.parse(accepted.stdout).map(result=>result.id),registration.budgets.map(budget=>budget.id));
   assert.ok(JSON.parse(accepted.stdout).every(result=>result.verdict==='within'));
+  assert.deepEqual(saved('accepted.json').map(({id,actual,verdict})=>({id,actual,verdict})),JSON.parse(accepted.stdout).map(({id,actual,verdict})=>({id,actual,verdict})));
+  // The file named is the one checked: a second file holding one budget yields
+  // that budget alone. It sits beside the telemetry, which the tree digest the
+  // reporters hold that telemetry to leaves out, with its paths re-rooted there.
+  const [first]=registration.budgets;
+  const rooted=first.command.map(arg=>arg==='macos-budget.mjs'?'../macos-budget.mjs':arg==='.telemetry/macos-policy.json'?'macos-policy.json':arg);
+  writeFileSync(join(dir,'.github/.telemetry/one-budget.yaml'),stringify({...registration,budgets:[{...first,command:rooted}]}));
+  const named=run('node',['.github/check-budgets.mjs','.github/.telemetry/one-budget.yaml','--save-results','budget-reports/named.json']);
+  assert.equal(named.status,0,named.stderr);
+  assert.deepEqual(saved('named.json').map(({id,verdict})=>({id,verdict})),[{id:first.id,verdict:'within'}]);
+  const usage=run('node',['.github/check-budgets.mjs']);
+  assert.equal(usage.status,2);assert.match(usage.stderr,/usage: check-budgets\.mjs BUDGETS_FILE/);
+  const unknown=run('node',['.github/check-budgets.mjs','.github/budgets.yaml','--save-result','x.json']);
+  assert.equal(unknown.status,2);assert.match(unknown.stderr,/--save-result[\s\S]*usage:/);
   // Only the SDK judges thresholds. This intentionally impossible registration
   // is confined to this disposable checkout to drive the checker's exit path.
   for(const budget of registration.budgets) budget.threshold=0;
   writeFileSync(join(dir,'.github/budgets.yaml'),stringify(registration));
   produce();
-  const refused=run('node',['.github/check-budgets.mjs']);
+  const refused=run('node',['.github/check-budgets.mjs','.github/budgets.yaml','--save-results','budget-reports/refused.json']);
   assert.equal(refused.status,1,refused.stderr);
   assert.ok(JSON.parse(refused.stdout).every(result=>result.verdict==='over'));
+  assert.deepEqual(saved('refused.json').map(({id,verdict})=>({id,verdict})),registration.budgets.map(({id})=>({id,verdict:'over'})));
  } finally {rmSync(dir,{recursive:true,force:true});}
 });

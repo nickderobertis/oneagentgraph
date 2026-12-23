@@ -96,6 +96,16 @@ jobs:
         env:
           ONEAGENTGRAPH_NX_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: just check-affected
+      # The budget reports the gate's checks saved, whatever their verdicts, for
+      # `budget-results` to collect. `.github/budget-wiring.mjs` lists them; an
+      # affected tier that reached no budget saved none, which is no failure.
+      - name: Upload budget reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: budget-check-results-gate
+          path: budget-reports/
+          if-no-files-found: ignore
       # A committed lockfile that `just bootstrap`/`just check` had to change is
       # a stale generated file; fail rather than let it drift.
       - name: Committed generated files are up to date
@@ -137,6 +147,43 @@ jobs:
       # per-change path selects it; the release PR checks it once, after its gate.
       - name: Pool maintenance budget
         run: just pool-maintenance-budget
+      # Both checks' saved reports, uploaded after a failure too, for
+      # `budget-results` to collect.
+      - name: Upload budget reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: budget-check-results-sweep
+          path: budget-reports/
+          if-no-files-found: ignore
+
+  # Collects the reports `gate` and `sweep` saved, however they ended, and keeps
+  # the base branch's budget history: on a pull request its comment, on a push to
+  # main the merged pull request's figures. Collect-only, so it runs no budget
+  # command and fails on no budget; not a required check, and nothing waits on it.
+  # Its group, like the workflow's, is each push's own commit, so no later push
+  # to main cancels or replaces it.
+  budget-results:
+    needs: [gate, sweep]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    concurrency:
+      group: budget-report-${{ github.event.pull_request.number || github.sha }}
+      cancel-in-progress: false
+    steps:
+      # Full history: onevcs proves each saved base commit's ancestry from it.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: nickderobertis/onebudgetspec-github-action@v0.5.0
+        with:
+          token: ${{ github.token }}
+          collect-only: true
+          saved-results-artifacts: budget-check-results-*
 
   # Prove the artifact builds and its tests pass on macOS and Windows (without
   # the coverage threshold, which is enforced on Linux).

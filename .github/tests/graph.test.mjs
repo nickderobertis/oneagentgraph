@@ -4,7 +4,8 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from 'nod
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { workflows, resolveRun, triggered, digest, root } from '../workflow-graph.mjs';
+import { workflows, resolveRun, triggered, digest, root, render } from '../workflow-graph.mjs';
+import { audit, auditCollector, repository, recipesOf, sources, collector } from '../budget-wiring.mjs';
 const policyScript=resolve(root,'.github/macos-policy.mjs');
 const required=['changes','cross (macos-26)','cross (windows-latest)','deny','gate','install (macos-latest)','install (ubuntu-latest)','install (windows-latest)','llmlint','msrv','pr-title','visual-docs / report (x86_64, shots/current, shots/verify, Visual docs)','wheel'];
 const classes=[
@@ -177,4 +178,82 @@ test('automatic callers cannot opt into the manual Mac diagnostic',()=>{
   const rows=resolveRun(smoke,{id:`injected-opt-in/${eventName}`,eventName,ref:'refs/heads/main',event:{}},{macosRequired:false,isReleaseOnly:false},{inputs:{macos:true,version:''}});
   assert.ok(rows.filter(row=>row.job==='macos-diagnostic').every(row=>!row.requested),eventName);
  }
+});
+
+test('every budget CI measures saves its report, and its job uploads it after a failure too',()=>{
+ const repo=repository();
+ assert.deepEqual(audit(repo),[]);
+ const justfile=recipesOf('check: fmt-check lint\n    @bash scripts/nx.sh run-many -t check\n\nx := "1"\n# a comment\nother:\n    @echo other\n');
+ assert.deepEqual([...justfile.entries()],[['check','    @bash scripts/nx.sh run-many -t check\n\n'],['other','    @echo other\n\n']]);
+ const ci=repo=>repo.workflows.find(w=>w.path===collector.workflow).doc.jobs;
+ const upload=(jobs,job)=>jobs[job].steps.find(step=>step.with?.name===`budget-check-results-${job}`);
+ const planted=(mutate,pattern,list=sources)=>{
+  const copy=structuredClone(repo);const changed=mutate(copy)??list;
+  const problems=audit(copy,changed);
+  assert.ok(problems.some(problem=>pattern.test(problem)),`${pattern} in ${JSON.stringify(problems)}`);
+ };
+ planted(r=>{r.budgetFiles['tools/budgets.yaml']=[{id:'tools-seconds',labels:[]}];},/tools\/budgets\.yaml is a budgets file the list does not name/);
+ planted(r=>{r.budgetFiles['pool-maintenance/budgets.yaml'].push({id:'new-seconds',labels:['host']});},/new-seconds in pool-maintenance\/budgets\.yaml is missing from the list/);
+ planted(r=>{r.targets['pool-maintenance:budgets-release'].command=r.targets['pool-maintenance:budgets-release'].command.replace(/ --save-results \S+/,'');},/pool-maintenance:budgets-release no longer saves its report/);
+ planted(r=>{r.targets['github-workflows:budgets'].command='node .github/check-budgets.mjs';},/github-workflows:budgets no longer saves its report/);
+ planted(r=>{r.targets['github-workflows:budgets'].cache=true;},/github-workflows:budgets is cached by Nx but its outputs do not name budget-reports\/github-workflows\.json/);
+ planted(r=>{const jobs=ci(r);jobs.sweep.steps=jobs.sweep.steps.filter(step=>step!==upload(jobs,'sweep'));},/sweep does not upload budget-reports\/pool-maintenance\.json/);
+ planted(r=>{delete upload(ci(r),'gate').if;},/gate's budget-check-results-gate upload is skipped after a failure/);
+ for(const condition of ['!always()','always() && success()','success()']) planted(r=>{upload(ci(r),'sweep').if=condition;},/sweep's budget-check-results-sweep upload is skipped after a failure/);
+ planted(r=>{r.targets['github-workflows:budgets'].command=r.targets['github-workflows:budgets'].command.replace('github-workflows.json','github-workflows.json.bak');},/github-workflows:budgets no longer saves its report/);
+ assert.throws(()=>audit((r=>{upload(ci(r),'gate').with.path=['budget-reports/'];return r;})(structuredClone(repo))),/a step with must map inputs to scalars/);
+ assert.throws(()=>audit((r=>{ci(r).gate.if=['always()'];return r;})(structuredClone(repo))),/if must be a scalar condition/);
+ planted(r=>{upload(ci(r),'sweep').with.path='other/';},/sweep's budget-check-results-sweep upload does not hold/);
+ planted(r=>{ci(r).nightly={'runs-on':'ubuntu-latest',steps:[{run:'just check'}]};},/ci\.yml:nightly runs github-workflows:budgets but the list does not name it/);
+ planted(()=>sources.map(entry=>({...entry,elsewhere:undefined})),/release\.yml:test runs github-workflows:budgets outside .* gives no reason/);
+ planted(r=>{r.targets['pool-maintenance:budgets-release'].command=r.targets['pool-maintenance:budgets-release'].command.replace('pool-maintenance/budgets.yaml','other/budgets.yaml');},/pool-maintenance:budgets-release does not check pool-maintenance\/budgets\.yaml/);
+ planted(r=>{r.recipes.set('pool-maintenance-budget','    @echo nothing\n');},/just pool-maintenance-budget no longer reaches pool-maintenance:budgets-release/);
+ planted(r=>{r.targets['github-workflows:check'].dependsOn=['lint'];},/just check no longer reaches github-workflows:budgets/);
+ planted(r=>{r.targets['pool-maintenance:budgets-release'].command+=' --label release';},/selects --label release, so it does not measure oneagentgraph-pool-maintenance-seconds/);
+ // A cached target naming its report restores it, and a budget CI does not
+ // measure needs only its reason.
+ const cached=structuredClone(repo);Object.assign(cached.targets['github-workflows:budgets'],{cache:true,outputs:['{workspaceRoot}/budget-reports/github-workflows.json']});
+ assert.deepEqual(audit(cached),[]);
+ const unmeasured=structuredClone(repo);unmeasured.budgetFiles['tools/budgets.yaml']=[{id:'tools-seconds',labels:[]}];
+ assert.deepEqual(audit(unmeasured,[...sources,{file:'tools/budgets.yaml',notMeasured:{'tools-seconds':'it needs a quiet host CI does not have'}}]),[]);
+ planted(r=>{r.budgetFiles['tools/budgets.yaml']=[{id:'tools-seconds',labels:[]}];return [...sources,{file:'tools/budgets.yaml',notMeasured:{'tools-seconds':''}}];},/tools-seconds is listed as not measured without a reason/);
+});
+
+test('budget-results collects after gate and sweep, whatever they did, and nothing required waits for it',()=>{
+ const docs=workflows();
+ assert.deepEqual(auditCollector(docs),[]);
+ const planted=(mutate,pattern)=>{
+  const copy=structuredClone(docs);mutate(copy.find(w=>w.path===collector.workflow).doc.jobs);
+  const problems=auditCollector(copy);assert.ok(problems.some(problem=>pattern.test(problem)),`${pattern} in ${JSON.stringify(problems)}`);
+ };
+ const action=jobs=>jobs['budget-results'].steps.find(step=>step.uses?.startsWith('nickderobertis/onebudgetspec-github-action@'));
+ planted(jobs=>{jobs['budget-results'].needs=['gate'];},/does not run after sweep/);
+ for(const condition of ['success()','always() && success()','!always()']) planted(jobs=>{jobs['budget-results'].if=condition;},/if: always\(\)/);
+ planted(jobs=>{jobs['budget-results'].if='${{ always() }}';delete jobs['budget-results'].needs;},/does not run after gate/);
+ assert.throws(()=>auditCollector((d=>{action(d.find(w=>w.path===collector.workflow).doc.jobs).with['collect-only']=['true'];return d;})(structuredClone(docs))),/scalars/);
+ planted(jobs=>{jobs['budget-results'].permissions.contents='write';},/not contents: read, actions: read and pull-requests: write alone/);
+ planted(jobs=>{jobs['budget-results'].permissions.checks='write';},/alone/);
+ planted(jobs=>{jobs['budget-results'].steps.push({run:'just budgets'});},/runs a command of its own/);
+ planted(jobs=>{action(jobs).with['collect-only']=false;},/is not collect-only/);
+ planted(jobs=>{action(jobs).with['saved-results-artifacts']='budget-check-results-gate';},/does not read budget-check-results-sweep/);
+ planted(jobs=>{jobs.install.needs=[...jobs.install.needs,'budget-results'];},/install waits for budget-results/);
+ assert.ok(!required.includes('budget-results'));
+
+ const ci=docs.find(w=>w.path===collector.workflow);
+ const pr={id:'collect/pr',eventName:'pull_request',action:'opened',ref:'refs/pull/1/merge',event:{pull_request:{number:1,head:{ref:'feature'}}},inputs:{}};
+ const release={...pr,id:'collect/release',event:{pull_request:{number:2,head:{ref:'release-plz-2026'}}}};
+ const push=sha=>({id:`collect/push/${sha}`,eventName:'push',ref:'refs/heads/main',head:sha,event:{},inputs:{}});
+ for(const s of [pr,release,push('a')]) {
+  assert.ok(triggered(ci.doc,s),s.id);
+  for(const status of ['success','failure','cancelled','skipped']) for(const job of ['gate','sweep']) {
+   const rows=resolveRun(ci,s,{macosRequired:true,isReleaseOnly:false},{overrides:{[job]:status}}).filter(row=>row.job==='budget-results');
+   assert.equal(rows.length,1);assert.ok(rows[0].requested,`${s.id}: budget-results with ${job} ${status}`);
+  }
+ }
+ // Two pushes to main: neither cancels or replaces the other, at the workflow
+ // or at the job, while a pull request's comment writers share one group.
+ const group=(block,s)=>render(block.group,{github:{event_name:s.eventName,sha:s.head??'head',ref:s.ref,event:s.event}});
+ for(const block of [ci.doc.concurrency,ci.doc.jobs['budget-results'].concurrency]) assert.notEqual(group(block,push('a')),group(block,push('b')));
+ assert.equal(ci.doc.jobs['budget-results'].concurrency['cancel-in-progress'],false);
+ assert.equal(group(ci.doc.jobs['budget-results'].concurrency,pr),group(ci.doc.jobs['budget-results'].concurrency,{...pr,head:'later'}));
 });
