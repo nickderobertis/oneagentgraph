@@ -68,6 +68,22 @@ function targetOf(where, spec) {
   return spec;
 }
 
+function workflowOf({path, doc}) {
+  expect(object(doc) && object(doc.jobs), path, 'holds no jobs');
+  for (const [id, job] of Object.entries(doc.jobs)) {
+    const where = `${path}:${id}`;
+    expect(object(job), where, 'is not an object');
+    expect(job.needs === undefined || typeof job.needs === 'string' || strings(job.needs), where, 'needs must name jobs');
+    expect(job.steps === undefined || (Array.isArray(job.steps) && job.steps.every(object)), where, 'steps must be a list of steps');
+    for (const step of job.steps ?? []) {
+      expect(step.run === undefined || typeof step.run === 'string', where, 'a step run must be a string');
+      expect(step.uses === undefined || typeof step.uses === 'string', where, 'a step uses must be a string');
+      expect(step.with === undefined || object(step.with), where, 'a step with must be a mapping');
+    }
+  }
+  return {path, doc};
+}
+
 // Each recipe's body, by name: the indented lines under its header.
 export function recipesOf(justfile) {
   const recipes = new Map();
@@ -89,6 +105,7 @@ export function repository() {
     .filter(path => own(path) && basename(path) === 'budgets.yaml' && !path.split('/').some(dir => fixtureDirs.has(dir)))
     .map(path => [path, budgetsOf(path, parse(readFileSync(join(root, path), 'utf8')))]));
   const nx = JSON.parse(readFileSync(join(root, 'nx.json'), 'utf8'));
+  expect(object(nx), 'nx.json', 'is not an object');
   const defaults = nx.targetDefaults ?? {};
   expect(object(defaults), 'nx.json', 'targetDefaults must be an object');
   for (const [name, spec] of Object.entries(defaults)) targetOf(`nx.json targetDefaults.${name}`, spec);
@@ -99,7 +116,7 @@ export function repository() {
     expect(project.targets === undefined || object(project.targets), path, 'targets must be an object');
     for (const [name, spec] of Object.entries(project.targets ?? {})) targets[`${project.name}:${name}`] = {...defaults[name], ...targetOf(`${path} ${name}`, spec)};
   }
-  return {budgetFiles, workflows: workflows(), targets, recipes: recipesOf(readFileSync(join(root, 'justfile'), 'utf8'))};
+  return {budgetFiles, workflows: workflows().map(workflowOf), targets, recipes: recipesOf(readFileSync(join(root, 'justfile'), 'utf8'))};
 }
 
 // Whether a recipe's body runs `target`: an Nx target it names, by
@@ -188,6 +205,7 @@ export function audit({budgetFiles, workflows: docs, targets, recipes}, list = s
 
 // Every way the collecting job departs from what it must be.
 export function auditCollector(docs, list = sources) {
+  docs.forEach(workflowOf);
   const problems = [];
   const doc = docs.find(w => w.path === collector.workflow)?.doc;
   const job = doc?.jobs?.[collector.job];

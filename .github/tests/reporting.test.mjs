@@ -56,6 +56,8 @@ test('real reporters and SDK checker emit measurements and propagate a refused b
   assert.deepEqual(saved('accepted.json').map(({id,actual,verdict})=>({id,actual,verdict})),JSON.parse(accepted.stdout).map(({id,actual,verdict})=>({id,actual,verdict})));
   const usage=run('node',['.github/check-budgets.mjs']);
   assert.equal(usage.status,2);assert.match(usage.stderr,/usage: check-budgets\.mjs BUDGETS_FILE/);
+  const unknown=run('node',['.github/check-budgets.mjs','.github/budgets.yaml','--save-result','x.json']);
+  assert.equal(unknown.status,2);assert.match(unknown.stderr,/--save-result[\s\S]*usage:/);
   // Only the SDK judges thresholds. This intentionally impossible registration
   // is confined to this disposable checkout to drive the checker's exit path.
   for(const budget of registration.budgets) budget.threshold=0;
