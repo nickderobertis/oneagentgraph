@@ -549,7 +549,15 @@ test-doubles = []
 # no-work quota refusals with the repaired engine and can continue fallback.
 # 0.30.0 frames judge-only input as material under evaluation, so document
 # reviews judge its content rather than treating it as an Assistant turn.
-onejudge = { version = "0.30.0", features = ["cli"] }
+# **0.31.0 is what is linked**, moved in lockstep with oneharness-core 0.44.0
+# below: its published requirement is `^0.44.0`, which 0.30.0's `^0.43.1`
+# excludes. It is the release that attaches every image a judge evaluates,
+# labelled with its path, so the image files a judge-only run's `--artifact`
+# names reach the model as images; `src/judge_only.rs` hands them over as it
+# did. This crate re-exports onejudge types, so the raise is a breaking one.
+# From it onejudge names `oneharness` 0.41.0 as the CLI it spawns and refuses an
+# older one a turn with images, so the `justfile` pin moved with it.
+onejudge = { version = "0.31.0", features = ["cli"] }
 # llmlint: ignore-end[changed_behavior_has_e2e]
 # The typed message bus, linked rather than restated — the *generic* core alone.
 # The envelope's shape, the filter grammar, the payload bounds and redaction, the
@@ -800,7 +808,7 @@ schemars = { version = "1", features = ["preserve_order"] }
 # 0.43.1 moves with onejudge 0.29.3 to keep one repaired classifier on both
 # run paths. This is a breaking core type transition: config::DomainName and
 # sealed::Seal::keep's SealedRef return value now belong to core 0.43.
-# **0.43.4 is the floor this crate takes**, still inside onejudge 0.30.0's
+# **0.43.4 was the floor this crate took**, inside onejudge 0.30.0's
 # `^0.43.1`, so the graph keeps one core. It is taken for the domain file it
 # reads: from it a confidentiality domain may declare `network`, which below it
 # is a `deny_unknown_fields` refusal, so `validate` and `run` refuse every
@@ -808,7 +816,11 @@ schemars = { version = "1", features = ["preserve_order"] }
 # core that runs a configured Codex variant on its stored login. Nothing this
 # crate calls changed, and the `justfile`'s `oneharness` CLI pin stays where
 # onejudge names it.
-oneharness-core = "0.43.4"
+# **0.44.0 is what is linked**, in lockstep with onejudge 0.31.0 above: one core
+# in the graph, the one that labels each attached image with the path it was
+# named by and delivers it at full resolution. Nothing this crate calls changed,
+# but its public types name this core's, so the raise is a breaking one.
+oneharness-core = "0.44.0"
 clap = { version = "4.6", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps JSON object keys in insertion order, so a re-serialized
