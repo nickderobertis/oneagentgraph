@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0](https://github.com/nickderobertis/oneagentgraph/compare/v0.21.2...v0.22.0) - 2026-12-24
+
+### Fixed
+
+- *(deps)* [**breaking**] link the onejudge that shows every judge its images labelled with their paths ([#360](https://github.com/nickderobertis/oneagentgraph/pull/360))
+
 ## [0.21.2](https://github.com/nickderobertis/oneagentgraph/compare/v0.21.1...v0.21.2) - 2026-12-22
 
 ### Fixed
