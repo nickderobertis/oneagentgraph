@@ -604,7 +604,8 @@ onejudge = { version = "0.31.1", features = ["cli"] }
 # 0.11 removes validators in favour of a message hook. This crate never
 # installed a validator, so nothing here changes with it; it moves with
 # `onejudge` 0.23.1 and `onevcs` 0.65.0, the releases built on 0.11.
-onemessagebus = "0.11.1"
+# 0.11.3 is the floor oneharness-core 0.47.0 sets, which now links the bus too.
+onemessagebus = "0.11.3"
 # The payload structs are registered with the bus's schema registry as
 # `Message` types, which is a `schemars` derivation. The same major and feature
 # the bus itself takes, so the one `JsonSchema` trait is the bus's.
