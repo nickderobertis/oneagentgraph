@@ -1582,9 +1582,9 @@ dependencies = [
 
 [[package]]
 name = "oneharness-core"
-version = "0.47.0"
+version = "0.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb5101da5e11bff54f7608a2ccc9a5543d91442b104af06cf658b76b7d9fcc62"
+checksum = "e04395bc580f5248377fbec795ebb86a2ed88fd7e38ff40b955e2a6dbea5529f"
 dependencies = [
  "chacha20poly1305",
  "fs2",
@@ -1609,9 +1609,9 @@ dependencies = [
 
 [[package]]
 name = "onejudge"
-version = "0.31.1"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35248c7e0c72e386e084a8df25c50b889f1c71139c8fa6cee905c8838c1b27db"
+checksum = "76ab86964ec98698061a039791db7c56e1cd80ebcdf5822c096519cfb7224ca4"
 dependencies = [
  "clap",
  "oneharness-core",
