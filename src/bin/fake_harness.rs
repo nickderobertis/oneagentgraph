@@ -71,8 +71,8 @@
 //! | `fake:record-cwd=<path>` | append the directory this process was started in |
 //! | `fake:record-env=<path>` | append this process's selection-shaped environment |
 //! | `fake:record-argv=<path>` | append the argv this side was spawned with |
-//! | `fake:record-codex-turn=<path>` | *shared codex `app-server` only:* append one JSON line as the turn starts: the server's pid, the thread, and the request that opened it |
-//! | `fake:codex-server-dies` | *shared codex `app-server` only:* exit once the turn has started |
+//! | `fake:record-codex-turn=<path>` | *codex `app-server` only:* append one JSON line as the turn starts: the server's pid, the thread, and the request that opened it |
+//! | `fake:codex-server-dies` | *codex `app-server` only:* exit once the turn has started |
 //! | `FAKE_HARNESS_REFUSAL=quota` | a zero-work 429 the chain steps past |
 //! | `FAKE_HARNESS_REFUSAL=auth` | an unauthenticated refusal, on stderr alone |
 //! | `FAKE_HARNESS_REFUSAL=rate_limit` | the refusal a chain does **not** step past |
@@ -92,22 +92,15 @@
 //! | `FAKE_HARNESS_CANARY=<token>` | carry `<token>-<site>` in everything this process says: its stderr, a refusal's words, the tool call's input, the tool's output, its reply, and — on the judge side — its reason, its verdict and its assessment |
 //! | `FAKE_HARNESS_WHO=<name>` | the name a filed turn's log line carries — set in a member's oneharness `[env]` so two members' turns read apart |
 //!
-//! The one marked *codex `app-server` only* answers on a third wire shape. A
-//! controlled codex turn is not `codex exec` at all: oneharness spawns
-//! `<bin> app-server` and drives the thread over its JSON-RPC stdio protocol —
-//! `initialize`, `thread/start`, `turn/start` — so a chain whose codex candidate
-//! is reached on a controlled turn reaches this process with `app-server` as its
-//! whole argv. [`app_server`] answers that handshake, and its `thread/start`
-//! response names the model the thread runs under: the one requested unless
-//! `FAKE_HARNESS_SERVED_MODEL` names another, which is codex 0.153 moving its
-//! default from under a `[harness.codex].model` pin — the defect oneharness-core
-//! 0.13.0 refuses as `model_mismatch` and a chain steps past as
-//! `model-mismatch`. It takes no turn: a `turn/start` is answered with a JSON-RPC
-//! error naming this limit, so a journey that lands a codex candidate here with
-//! a matching model fails at that request rather than wedging on a turn nobody
-//! will complete. `app-server --listen unix://…`, the shared server oneharness
-//! starts unless a config says `per-dispatch`, does take turns:
-//! `support/codex_app_server.rs`.
+//! The three marked *codex `app-server`* answer on a third wire shape. A
+//! controlled codex turn is not `codex exec` at all: oneharness drives the thread
+//! over `codex app-server`'s JSON-RPC, on a shared server's socket unless a config
+//! says `per-dispatch`, and then on that turn's own stdio. `support/codex_app_server.rs`
+//! serves both. Its `thread/start` response names the model the thread runs
+//! under: the one requested unless `FAKE_HARNESS_SERVED_MODEL` names another,
+//! which is codex 0.153 moving its default from under a `[harness.codex].model`
+//! pin — the defect oneharness-core 0.13.0 refuses as `model_mismatch`, before a
+//! turn starts, and a chain steps past as `model-mismatch`.
 //!
 //! The four marked *judge side only* are the mirror of that, and they exist for
 //! the mirror reason: a journey about the **judge's** turn needs one it can
@@ -688,12 +681,9 @@ fn main() -> std::process::ExitCode {
 
     // A controlled codex turn is a JSON-RPC server rather than a run, and it
     // carries no output format to read below: the protocol is the shape.
+    #[cfg(unix)]
     if argv.first().map(String::as_str) == Some("app-server") {
-        #[cfg(unix)]
-        if let Some(address) = codex_app_server::listen_address(&argv) {
-            codex_app_server::serve(&address);
-        }
-        return app_server();
+        codex_app_server::run(&argv);
     }
 
     // Read once, before either kind of turn: the format oneharness selected is
@@ -821,74 +811,6 @@ fn prompt_on_stdin(argv: &[String]) -> bool {
             Some("app-server" | "--version")
         )
         && !std::io::IsTerminal::is_terminal(&std::io::stdin())
-}
-
-/// Stand in for `codex app-server` for as long as oneharness's dialogue needs to
-/// decide whether a turn may start.
-///
-/// The frames are the ones oneharness-core's `Dialogue` writes for
-/// `ControlShape::CodexAppServer`, answered in the shape codex's own
-/// `ThreadStartResponse` has: `initialize` gets an empty result, the
-/// `initialized` notification nothing, and `thread/start` a `thread.id` beside
-/// the `model` the thread runs under. That `model` is the whole point of the
-/// mode. It is the requested one unless `FAKE_HARNESS_SERVED_MODEL` names
-/// another, and a difference is what oneharness refuses **here**, before
-/// `turn/start`, at zero cost — the chain then steps past this candidate with
-/// reason `model-mismatch`, which is what `tests/e2e/selection.rs` reads off the
-/// stream. A `thread/start` that asked for no model is answered with none, which
-/// is a claim of nothing and is not refused.
-///
-/// A `turn/start` is answered with a JSON-RPC error rather than a turn, and
-/// exits: this double's turns are claude-code's stream-json ones, and a codex
-/// turn driven over this protocol is a second conversation model nothing here
-/// needs yet. The error is on the active request, which the dialogue treats as
-/// the turn ending — loud and immediate, where an unanswered request would sit
-/// until the activity watchdog condemned the member.
-///
-/// Ends when stdin closes: oneharness tears the server down once the dialogue
-/// is done, and that is how this process learns the run is over.
-fn app_server() -> std::process::ExitCode {
-    let served = std::env::var("FAKE_HARNESS_SERVED_MODEL").ok();
-    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-        let Ok(frame) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let id = frame.get("id").cloned();
-        match (frame.get("method").and_then(Value::as_str), id) {
-            (Some("initialize"), Some(id)) => {
-                emit(&json!({"id": id, "result": {}}));
-            }
-            (Some("thread/start"), Some(id)) => {
-                let requested = frame
-                    .pointer("/params/model")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                // Named only when the thread has a model to name: a server
-                // asked for none states none, which is the arm oneharness
-                // tolerates rather than refuses.
-                let model = served.clone().or(requested);
-                emit(&json!({
-                    "id": id,
-                    "result": {"thread": {"id": "fake-thread"}, "model": model},
-                }));
-            }
-            (Some(method), Some(id)) => {
-                emit(&json!({
-                    "id": id,
-                    "error": {
-                        "code": -32601,
-                        "message": format!(
-                            "fake-harness: this double answers no codex {method}; its turns \
-                             are claude-code's"
-                        ),
-                    },
-                }));
-                return exit(2);
-            }
-            _ => {}
-        }
-    }
-    exit(0)
 }
 
 /// Serve turns off stdin until it closes, aborting the one in flight whenever a

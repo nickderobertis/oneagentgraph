@@ -689,9 +689,8 @@ fn a_two_party_member_reports_which_side_stepped_past_which_identity() {
 ///
 /// Every controlled codex chain in this file says `app_server = "per-dispatch"`:
 /// oneharness-core 0.29 pools a controlled turn onto one shared
-/// `codex app-server --listen unix://…` by default, and the served-model lever
-/// answers only on the dispatch's own stdio app-server, the shape these journeys
-/// are about. `tests/e2e/codex_start.rs` drives the shared one.
+/// `codex app-server --listen unix://…` by default, and these journeys are about
+/// the dispatch's own stdio app-server. `tests/e2e/codex_start.rs` drives the shared one.
 ///
 /// A controlled codex turn is driven over `codex app-server`, which is why the
 /// chain has to be a two-party member's — a single-sided member asks for no

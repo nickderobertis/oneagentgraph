@@ -9,9 +9,46 @@ use oneharness_core::domain::history::{HistoryRecord, TurnStartup};
 use oneharness_core::io::history;
 use serde_json::{json, Value};
 
-use crate::support::{fake_harness, recorded_documents, two_party_graph, Run, Workspace};
+use crate::support::{
+    fake_harness, make_executable, recorded_documents, two_party_graph, until, Run, Workspace,
+};
 
 const CODEX_CHAIN: &str = "run_mode = \"fallback\"\nharnesses = [\"codex\"]\n";
+
+/// The double as a `codex` that still knows where its coverage profile goes.
+///
+/// oneharness starts a shared server with only the environment Codex reads, which
+/// drops `LLVM_PROFILE_FILE`: every line the server ran would count as missed.
+fn codex(workspace: &Workspace) -> String {
+    let profile = std::env::var("LLVM_PROFILE_FILE").map_or_else(
+        |_| String::new(),
+        |file| format!("LLVM_PROFILE_FILE='{file}' "),
+    );
+    let script = workspace.write(
+        "codex.sh",
+        &format!("#!/bin/sh\n{profile}exec '{}' \"$@\"\n", fake_harness()),
+    );
+    make_executable(&script);
+    script.display().to_string()
+}
+
+/// Remove the workspace, which is what ends its server, and wait until it has:
+/// the server writes its coverage profile as it exits.
+fn close(workspace: Workspace, server_pid: &Value) {
+    let pid = server_pid
+        .as_u64()
+        .expect("the server's pid is a number")
+        .to_string();
+    drop(workspace);
+    until("the shared app-server to exit with its workspace", || {
+        !std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("kill runs")
+            .success()
+    });
+}
 
 /// Run a worker on Codex for two turns: the task, then `next`, which the
 /// supervisor sends it back with.
@@ -19,7 +56,7 @@ fn run_two_codex_turns(workspace: &Workspace, next: &str) -> Run {
     workspace.write("oneharness.toml", CODEX_CHAIN);
     workspace.graph(&two_party_graph(
         &fake_harness(),
-        &[("ONEHARNESS_BIN_CODEX", fake_harness())],
+        &[("ONEHARNESS_BIN_CODEX", codex(workspace))],
     ));
     let next_turn = workspace.write("next-turn", next);
     workspace.run_task(&format!(
@@ -97,6 +134,7 @@ fn a_codex_member_resumes_on_the_shared_app_server_and_records_how_each_turn_sta
             record.startup
         );
     }
+    close(workspace, &served[0]["server_pid"]);
 }
 
 #[test]
