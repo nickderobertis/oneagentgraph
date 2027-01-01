@@ -1839,7 +1839,8 @@ fn verdict(run: &Run, member: &str) -> Value {
 }
 
 /// Every envelope a judge-only run emitted before `judge-verdict` existed, in
-/// the same order, with that envelope the one addition; and the fields a
+/// the same order, with that envelope the one addition — heartbeats aside, which
+/// are published on a clock, so a slow run carries one; and the fields a
 /// caller reads on them — the judged member, its settle, and the graph's — hold
 /// what the case implies.
 fn unchanged_but_for_the_verdict(
@@ -1856,7 +1857,12 @@ fn unchanged_but_for_the_verdict(
         .position(|kind| *kind == "member-settled")
         .expect("a settle");
     expected.insert(settle + 1, "judge-verdict");
-    assert_eq!(run.kinds(), expected, "{}", run.stdout);
+    let kinds: Vec<String> = run
+        .kinds()
+        .into_iter()
+        .filter(|kind| kind != "member-heartbeat")
+        .collect();
+    assert_eq!(kinds, expected, "{}", run.stdout);
     let settled = &run.of_kind("member-settled")[0];
     assert_eq!(settled["labels"]["member"], member, "{settled}");
     assert_eq!(

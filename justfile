@@ -64,9 +64,11 @@ msrv-version := `sed -n 's/^rust-version *= *"\([^"]*\)".*/\1/p' Cargo.toml`
 # `answer_settings`, which `--bar-fingerprint` digests for each harness judge
 # (`src/judge_only.rs`). 0.41.0 is the CLI that links core 0.44.0 and the first
 # that labels each `run --image` with its path at full resolution; onejudge 0.31
-# refuses an older one a judge turn that attaches images. The e2e suite reads this
-# number (`tests/e2e/support.rs`) and drives only a CLI at it.
-oneharness-version := "0.41.0"
+# refuses an older one a judge turn that attaches images. 0.43.0 is the CLI that
+# links core 0.47.0 and the first whose two-party turns record `files_changed`
+# events (`tests/e2e/transcript.rs`). The e2e suite reads this number
+# (`tests/e2e/support.rs`) and drives only a CLI at it.
+oneharness-version := "0.43.0"
 
 # The pruner `pool-maintenance` runs, which onevcs runs in this repository's idle
 # warm-pool slots (`onevcs.toml`). `just bootstrap` installs exactly this release

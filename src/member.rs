@@ -529,12 +529,12 @@ impl Bounds {
 /// well — because [`crate::judge`]'s sink stamps the clock for every
 /// `Observation` it is handed while [`crate::harness`]'s stamps it for every
 /// `ActionEvent`. Each of those events is relayed as `turn-activity` under its
-/// own `kind` — `tool_call`, `tool_result`, `message`, `reasoning` — so an item
-/// that clears this clock is also a line an operator reads, and never a tool
-/// call it is dressed up as.
+/// own `kind` — `tool_call`, `tool_result`, `message`, `reasoning`,
+/// `files_changed` — so an item that clears this clock is also a line an
+/// operator reads, and never a tool call it is dressed up as.
 ///
 /// **A message event resets this clock; a token-level stream does not, because
-/// nothing delivers one here.** Re-read on 2026-12-23 against the two engines
+/// nothing delivers one here.** Re-read on 2026-12-31 against the two engines
 /// this crate links. The stamp is a date rather than a release of this crate on
 /// purpose: it records when the upstream channels were last actually read,
 /// which a version bumped by the release automation would silently claim on
@@ -544,15 +544,17 @@ impl Bounds {
 /// holds each against `Cargo.toml`. It is named in prose rather than linked
 /// because it is a `#[cfg(test)]` item, which rustdoc cannot resolve:
 ///
-/// * `oneharness_core` 0.44.0 delivers a streaming run's events to an
+/// * `oneharness_core` 0.47.0 delivers a streaming run's events to an
 ///   `EventSink` as `ActionEvent`s whose `kind` is `tool_call`, `tool_result`,
-///   `message` (the agent's own text, in `output`) or `reasoning`; a buffered
-///   run delivers no event, only each candidate's `run_began`. A `message`
+///   `message` (the agent's own text, in `output`), `reasoning` or, for a run
+///   that records history, `files_changed` (what changed on disk, found as a
+///   tool call or the turn ends); a buffered run delivers no event, only each
+///   candidate's `run_began`. A `message`
 ///   or `reasoning` event is one finished item, never a token delta, so a
 ///   single-sided member that talks as it works stamps this clock at each item
 ///   it finishes — while one spending ten minutes generating a single reply,
 ///   with no tool call and no finished item in between, still hands it nothing.
-/// * `onejudge` 0.31.0 delivers the worker's same normalized events **live**,
+/// * `onejudge` 0.31.1 delivers the worker's same normalized events **live**,
 ///   from inside `respond_observing`, as `Observation::Action` — a tool event as
 ///   `Observation::Tool` first and then as `Action`, the agent's words as
 ///   `Action` alone — so a two-party member's worker turn stamps this clock at
@@ -971,6 +973,10 @@ fn millis(span: Duration) -> u64 {
 /// tools returned. A `message` or `reasoning` item is published the same way,
 /// under its own `kind`: no `name`, no `tool_call_id`, an empty `detail`, and its
 /// text in `output` — the agent's words, never a call to a tool.
+///
+/// A `files_changed` event's `output` is a diff, which is never copied here, not
+/// even cut to the bound: where no transcript holds it, only the event's kind
+/// and place in the turn are published.
 // llmlint: ignore-block[invalid_states_unrepresentable] `kind` stays the open
 // string both upstreams deliberately publish — oneharness's `ActionEvent` says so
 // at the field ("Left open for future kinds rather than an enum, so a new shape
@@ -994,7 +1000,9 @@ pub(crate) fn activity(
     let (detail, truncated) = bound_detail(&summarize(input));
     // `bound_text`, so an observation keeps its **tail**: what names a failure is
     // the last of a tool's output, not its startup chatter.
-    let bounded = output.map(bound_text);
+    let bounded = output
+        .filter(|_| kind != oneharness_core::domain::file_changes::KIND)
+        .map(bound_text);
     TurnActivity {
         domain: None,
         chars: None,

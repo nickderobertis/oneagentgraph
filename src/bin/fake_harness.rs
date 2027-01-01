@@ -48,6 +48,7 @@
 //! | `fake:should-fail` | the agent never finishes, so the run hits its turn cap |
 //! | `fake:activity-fallback=<path>` | refuse once after reasoning, remembered at the path |
 //! | `fake:activity-hold=<path>` | pause after tool activity until the path exists |
+//! | `fake:change-file=<path>` | *agent side only:* append a line to the file while this turn's tool call is open, once oneharness has taken its first snapshot of the directory |
 //! | `fake:hold=<path>` | block until `<path>` exists — an observably in-flight turn |
 //! | `fake:park` | *agent's controlled turn only:* do nothing until an interrupt arrives |
 //! | `fake:entered=<path>` | write `<path>` the moment any turn begins |
@@ -1265,6 +1266,14 @@ fn turn(prompt: &str, interrupted: Option<&AtomicBool>, shape: Shape) -> Answere
             "type": "assistant", "session_id": session,
             "message": {"id": "m1", "type": "message", "role": "assistant", "content": content},
         }));
+        if let Some(path) = sentinel_path(prompt, "change-file") {
+            if !prompt_frames_the_supervisor(prompt) {
+                if let Err(reason) = change_file(&path) {
+                    eprintln!("fake-harness: {reason}");
+                    return Answered::No;
+                }
+            }
+        }
         // And the observation that call returned, which is how Claude Code
         // reports one: a `user` message carrying a `tool_result` block joined to
         // the call by its id. A transcript of calls with no results is not a
@@ -1605,6 +1614,48 @@ fn tool_result(prompt: &str) -> String {
     }
 }
 
+/// What `fake:change-file` appends, before the canary.
+const CHANGED_LINE: &str = "a line the agent wrote";
+
+/// Append a line to `path` as a tool call's own work.
+///
+/// oneharness snapshots the directory beside the turn, and a change made before
+/// its first snapshot is in none of them, so this waits for the note it keeps of
+/// each one taken. The note is found under this process's temp directory, so an
+/// unsealed journey gives its run a temp directory no other run shares.
+fn change_file(path: &std::path::Path) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + SNAPSHOT_FOR;
+    while !snapshot_taken(&std::env::temp_dir()) {
+        if std::time::Instant::now() >= deadline {
+            return Err("oneharness never snapshotted the directory to change".to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| writeln!(file, "{CHANGED_LINE}{}", canary("file-change")))
+        .map_err(|error| format!("cannot change {}: {error}", path.display()))
+}
+
+/// Whether a capture keeping its files under `dir` has taken a snapshot.
+fn snapshot_taken(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("oneharness-file-changes-")
+        })
+        .any(|entry| {
+            std::fs::read_to_string(entry.path().join("taken")).is_ok_and(|taken| !taken.is_empty())
+        })
+}
+
 /// Whether a turn was one this double could take.
 ///
 /// [`Answered::No`] is a journey's own mistake — an answer file that is not
@@ -1623,6 +1674,10 @@ enum Answered {
 
 /// How often a hanging turn proves it is still alive.
 const TICK_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How long a file-changing turn waits for the first snapshot: past the ten
+/// seconds oneharness gives one.
+const SNAPSHOT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How long a parked turn waits to be redirected before answering anyway.
 ///
