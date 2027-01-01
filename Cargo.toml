@@ -557,7 +557,12 @@ test-doubles = []
 # did. This crate re-exports onejudge types, so the raise is a breaking one.
 # From it onejudge names `oneharness` 0.41.0 as the CLI it spawns and refuses an
 # older one a turn with images, so the `justfile` pin moved with it.
-onejudge = { version = "0.31.0", features = ["cli"] }
+# **0.31.1 is what is linked**, moved in lockstep with oneharness-core 0.47.0
+# below: its published requirement is `^0.47.0`, which 0.31.0's `^0.44.0`
+# excludes. It hands a worker's `files_changed` events over as
+# `Observation::Action`, which `src/judge.rs` already relays. It refuses a
+# spawned `oneharness` CLI below 0.42.1, so the `justfile` pin moved with it.
+onejudge = { version = "0.31.1", features = ["cli"] }
 # llmlint: ignore-end[changed_behavior_has_e2e]
 # The typed message bus, linked rather than restated — the *generic* core alone.
 # The envelope's shape, the filter grammar, the payload bounds and redaction, the
@@ -820,7 +825,14 @@ schemars = { version = "1", features = ["preserve_order"] }
 # in the graph, the one that labels each attached image with the path it was
 # named by and delivers it at full resolution. Nothing this crate calls changed,
 # but its public types name this core's, so the raise is a breaking one.
-oneharness-core = "0.44.0"
+# **0.47.0 is what is linked**, in lockstep with onejudge 0.31.1 above: one core
+# in the graph, the one that records what a turn changed on disk as
+# `files_changed` events wherever history is recorded. `src/member.rs` names its
+# `file_changes::KIND`, so it is a compile floor.
+# `tests/e2e/transcript.rs` and `tests/e2e/sealed.rs` drive such a turn. 0.45.0,
+# carried along, hands a run outside every confidentiality domain no hook that
+# inspects its tool calls; a sealed run keeps its own.
+oneharness-core = "0.47.0"
 clap = { version = "4.6", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps JSON object keys in insertion order, so a re-serialized

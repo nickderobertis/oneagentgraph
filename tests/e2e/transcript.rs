@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::support::{fake_harness, single_sided_graph, two_party_graph, Workspace, NO_ENV};
+use crate::support::{
+    as_env, fake_harness, single_sided_graph, two_party_graph, Run, Workspace, NO_ENV,
+};
 
 fn path(reference: &Value) -> PathBuf {
     Path::new(reference["history_dir"].as_str().unwrap())
@@ -845,6 +847,77 @@ fn harness_judge_message_references_its_own_candidate_session() {
     assert_ne!(path(reference), path(&worker["payload"]["transcript"]));
 }
 
+/// What the fake harness's `fake:change-file` writes, and so what a diff holds.
+const CHANGED_LINE: &str = "a line the agent wrote";
+
+/// The temp directory a file-changing run snapshots under, its own so the
+/// double waits for this run's snapshot rather than a neighbour's.
+fn own_temp(workspace: &Workspace) -> [(&'static str, String); 3] {
+    let temp = workspace.at("temp");
+    std::fs::create_dir_all(&temp).unwrap();
+    ["TMPDIR", "TMP", "TEMP"].map(|name| (name, temp.display().to_string()))
+}
+
+fn file_changes(run: &Run) -> Vec<Value> {
+    run.of_kind("turn-activity")
+        .into_iter()
+        .filter(|event| event["payload"]["kind"] == "files_changed")
+        .collect()
+}
+
+#[test]
+fn a_changed_file_is_one_reference_holding_none_of_its_diff_for_both_members() {
+    for graph in [
+        single_sided_graph(&fake_harness()),
+        two_party_graph(&fake_harness(), NO_ENV),
+    ] {
+        let workspace = Workspace::new();
+        workspace.graph(&graph);
+        let config = format!("{}history = true\n", crate::support::CHAIN);
+        workspace.write("oneharness.toml", &config);
+        workspace.write("oneharness.judge.toml", &config);
+        let worktree = workspace.at("worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let task = format!(
+            "fake:complete-now fake:change-file={}",
+            worktree.join("changed.txt").display()
+        );
+        let run = workspace.run_with(
+            &[
+                "run",
+                "./graph.yaml",
+                "--task",
+                &task,
+                "--dir",
+                worktree.to_str().unwrap(),
+            ],
+            &as_env(&own_temp(&workspace)),
+        );
+        run.expect_code(0);
+
+        let changes = file_changes(&run);
+        assert_eq!(changes.len(), 1, "{}", run.stdout);
+        let change = &changes[0];
+        no_copy(change);
+        assert_eq!(
+            change["payload"]["transcript"]["index"],
+            change["payload"]["index"]
+        );
+        assert!(!run.stdout.contains(CHANGED_LINE), "{}", run.stdout);
+
+        let recorded = &entry(change)["event"];
+        assert_eq!(recorded["kind"], "files_changed");
+        assert_eq!(recorded["input"]["files"][0]["path"], "changed.txt");
+        assert!(
+            recorded["output"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("+{CHANGED_LINE}")),
+            "{recorded}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_store_whose_session_file_cannot_be_opened_never_publishes_an_unusable_reference() {
@@ -861,14 +934,18 @@ fn a_store_whose_session_file_cannot_be_opened_never_publishes_an_unusable_refer
         ));
         std::fs::create_dir_all(&project).unwrap();
         std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let task = format!("fake:complete-now {}", "instruction ".repeat(500));
-        let run = workspace.run_task_with(
-            &task,
-            &[
-                ("ONEHARNESS_HISTORY", "1"),
-                ("ONEHARNESS_HISTORY_DIR", store.to_str().unwrap()),
-            ],
+        let task = format!(
+            "fake:complete-now fake:change-file={} {}",
+            workspace.dir().join("changed.txt").display(),
+            "instruction ".repeat(500)
         );
+        let temp = own_temp(&workspace);
+        let mut env = as_env(&temp);
+        env.extend([
+            ("ONEHARNESS_HISTORY", "1"),
+            ("ONEHARNESS_HISTORY_DIR", store.to_str().unwrap()),
+        ]);
+        let run = workspace.run_task_with(&task, &env);
         std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o700)).unwrap();
         run.expect_code(0);
         assert!(
@@ -888,5 +965,12 @@ fn a_store_whose_session_file_cannot_be_opened_never_publishes_an_unusable_refer
         }
         assert_eq!(opened[0]["payload"]["instruction"], &task[..4096]);
         assert_eq!(opened[0]["payload"]["instruction_truncated"], true);
+        // Every other kind keeps a bounded copy here; a diff is never copied.
+        let changes = file_changes(&run);
+        assert!(!changes.is_empty(), "{}", run.stdout);
+        for change in &changes {
+            assert!(change["payload"].get("output").is_none(), "{change}");
+        }
+        assert!(!run.stdout.contains(CHANGED_LINE), "{}", run.stdout);
     }
 }

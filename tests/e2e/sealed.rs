@@ -1628,6 +1628,54 @@ fn two_sealed_members_share_one_inherited_area(repetition: usize) {
     live.close().expect("the opener closes its area");
 }
 
+/// A file a sealed member's agent changes leaves the domain as the event's kind
+/// and size, and its diff reads back from the domain's store.
+#[test]
+fn a_sealed_members_changed_file_leaves_as_its_kind_and_size() {
+    let sandbox = Sandbox::inside();
+    sandbox.profile("open.toml", None, "changed", &[("cleared", &[])]);
+    sandbox.workspace.graph(concat!(
+        "version: 14\nname: sealed-scope\n",
+        "members:\n",
+        "  two:\n    kind: onejudge\n    base_config: ./base.yaml\n",
+        "    agent:\n      oneharness_config: ./open.toml\n",
+        "    judge:\n      oneharness_config: ./open.toml\n",
+        "    mode: auto\n",
+        "  solo:\n    kind: oneharness\n    oneharness_config: ./open.toml\n",
+    ));
+    let dir = sandbox.dir();
+    let task = format!(
+        "fake:complete-now fake:change-file={}",
+        Path::new(&dir).join("changed.txt").display()
+    );
+    let run = sandbox.run(&["run", "./graph.yaml", "--task", &task, "--dir", &dir]);
+    run.expect_code(0);
+
+    for member in ["solo", "two"] {
+        let changes: Vec<Value> = of(&run, member, "turn-activity")
+            .into_iter()
+            .filter(|event| event["payload"]["kind"] == "files_changed")
+            .collect();
+        assert_eq!(changes.len(), 1, "{member}: {}", run.stdout);
+        let payload = &changes[0]["payload"];
+        let chars = payload["chars"].as_u64().expect("a size");
+        assert!(chars > 0, "{payload}");
+        assert_eq!(
+            *payload,
+            serde_json::json!({
+                "domain": DOMAIN, "kind": "files_changed", "index": payload["index"],
+                "chars": chars, "name": "", "detail": "", "output": "",
+            }),
+            "{member}"
+        );
+    }
+    for surface in [&run.stdout, &run.stderr, &sandbox.state_text()] {
+        assert!(!surface.contains(CANARY), "{surface}");
+        assert!(!surface.contains("changed.txt"), "{surface}");
+    }
+    assert!(sandbox.stored().contains(&canary("changed-file-change")));
+}
+
 /// What a hosted sealed member cannot do is refused before anything starts,
 /// naming the member and saying where the graph can do it.
 #[test]
