@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.1](https://github.com/nickderobertis/oneagentgraph/compare/v0.22.0...v0.22.1) - 2027-01-01
+
+### Fixed
+
+- *(deps)* link the onejudge and oneharness-core that record file changes ([#367](https://github.com/nickderobertis/oneagentgraph/pull/367))
+
 ## [0.22.0](https://github.com/nickderobertis/oneagentgraph/compare/v0.21.2...v0.22.0) - 2026-12-24
 
 ### Fixed
