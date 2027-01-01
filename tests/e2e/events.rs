@@ -52,6 +52,15 @@ fn distinct(run: &Run) -> Vec<String> {
     seen
 }
 
+/// [`distinct`] without heartbeats, which are published on a clock rather than
+/// on the conversation: of two runs of one task, only the slower may carry one.
+fn lifecycle(run: &Run) -> Vec<String> {
+    distinct(run)
+        .into_iter()
+        .filter(|kind| kind != "member-heartbeat")
+        .collect()
+}
+
 /// The whole run's `seq` values, sorted.
 ///
 /// Sorted rather than as written: `seq` is taken before the sink's lock, so two
@@ -256,8 +265,8 @@ fn a_filter_matches_the_addressing_labels_a_run_carries() {
     let matched = run_filtered(&workspace, &named);
     matched.expect_code(0);
     assert_eq!(
-        distinct(&matched),
-        distinct(&run_filtered(&workspace, &stamped)),
+        lifecycle(&matched),
+        lifecycle(&run_filtered(&workspace, &stamped)),
         "a matcher naming what every envelope carries took something off the stream"
     );
     let run_id = matched.events()[0]["labels"]["run_id"]
@@ -576,14 +585,6 @@ fn a_filtered_stream_still_names_the_conversation_of_the_turns_it_kept() {
 #[test]
 fn a_matcher_naming_a_phase_or_a_siblings_source_is_carried_and_matches_nothing() {
     let workspace = Workspace::new();
-    // Heartbeats are published on a clock rather than on the conversation, so
-    // two runs of the same task need not carry the same number of them.
-    let lifecycle = |run: &Run| -> Vec<String> {
-        distinct(run)
-            .into_iter()
-            .filter(|kind| kind != "member-heartbeat")
-            .collect()
-    };
     let whole = lifecycle(&run_filtered(&workspace, &[]));
 
     // Both spellings, in one filter, on each surface. YAML inside the graph;
