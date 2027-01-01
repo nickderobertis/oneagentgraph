@@ -68,7 +68,6 @@ pub fn run(argv: &[String]) -> ! {
     }
 }
 
-/// Serve one dispatch, a message a line, until it closes stdin.
 fn serve_stdio(server: &Server) -> ! {
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let reply = |message: &Value| {
@@ -140,7 +139,6 @@ fn converse(server: &Server, mut writer: UnixStream) -> io::Result<Infallible> {
     }
 }
 
-/// The `Sec-WebSocket-Key` of the client's upgrade request.
 fn read_upgrade(reader: &mut impl BufRead) -> io::Result<String> {
     let mut key = None;
     for line in reader.take(UPGRADE_LIMIT).lines() {
@@ -157,8 +155,6 @@ fn read_upgrade(reader: &mut impl BufRead) -> io::Result<String> {
     Err(io::ErrorKind::UnexpectedEof.into())
 }
 
-/// The client's next message, unmasked.
-///
 /// oneharness sends each message as one masked text frame, and no journey's
 /// prompt reaches the 64 KiB a longer length form is for; anything else is
 /// refused.
@@ -202,7 +198,6 @@ fn send(writer: &mut UnixStream, message: &Value) -> io::Result<()> {
     writer.write_all(&frame)
 }
 
-/// A request with an `id`, or a notification without one.
 #[derive(Deserialize)]
 struct Envelope {
     id: Option<u64>,
@@ -243,7 +238,6 @@ enum InputItem {
     Text { text: String },
 }
 
-/// Act on one message, answering it through `reply`.
 fn receive(
     server: &Server,
     mut reply: impl FnMut(&Value) -> io::Result<()>,
