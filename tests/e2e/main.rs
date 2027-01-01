@@ -20,6 +20,11 @@
 // has, and `just check` would still run both.
 mod background;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] on the terms the
+// declaration above `background` states: two short runs of the same doubled
+// harness, in parallel, in the crate's one e2e target.
+#[cfg(unix)]
+mod codex_start;
 mod dispatch;
 mod events;
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] on the terms

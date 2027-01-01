@@ -71,6 +71,8 @@
 //! | `fake:record-cwd=<path>` | append the directory this process was started in |
 //! | `fake:record-env=<path>` | append this process's selection-shaped environment |
 //! | `fake:record-argv=<path>` | append the argv this side was spawned with |
+//! | `fake:record-codex-turn=<path>` | *shared codex `app-server` only:* append one JSON line as the turn starts: the server's pid, the thread, and the request that opened it |
+//! | `fake:codex-server-dies` | *shared codex `app-server` only:* exit once the turn has started |
 //! | `FAKE_HARNESS_REFUSAL=quota` | a zero-work 429 the chain steps past |
 //! | `FAKE_HARNESS_REFUSAL=auth` | an unauthenticated refusal, on stderr alone |
 //! | `FAKE_HARNESS_REFUSAL=rate_limit` | the refusal a chain does **not** step past |
@@ -103,7 +105,9 @@
 //! `model-mismatch`. It takes no turn: a `turn/start` is answered with a JSON-RPC
 //! error naming this limit, so a journey that lands a codex candidate here with
 //! a matching model fails at that request rather than wedging on a turn nobody
-//! will complete.
+//! will complete. `app-server --listen unix://…`, the shared server oneharness
+//! starts unless a config says `per-dispatch`, does take turns:
+//! `support/codex_app_server.rs`.
 //!
 //! The four marked *judge side only* are the mirror of that, and they exist for
 //! the mirror reason: a journey about the **judge's** turn needs one it can
@@ -180,6 +184,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
+
+#[cfg(unix)]
+#[path = "support/codex_app_server.rs"]
+mod codex_app_server;
 
 /// The exit code a refusing subscription leaves behind, captured from a real
 /// one: the turn failed, so the record is `nonzero` with exit code 1.
@@ -681,6 +689,10 @@ fn main() -> std::process::ExitCode {
     // A controlled codex turn is a JSON-RPC server rather than a run, and it
     // carries no output format to read below: the protocol is the shape.
     if argv.first().map(String::as_str) == Some("app-server") {
+        #[cfg(unix)]
+        if let Some(address) = codex_app_server::listen_address(&argv) {
+            codex_app_server::serve(&address);
+        }
         return app_server();
     }
 
